@@ -20,20 +20,21 @@
    - `github_login_token`이 Fine-grained(`github_pat_`)인지. Classic(`ghp_`) 토큰이면 **중단하고 사용자에게 알린다** (계정 전체 쓰기 권한이 공개됨).
    - 읽기 전용인지: `navermake`의 `users.json`에 일부러 틀린 sha(`"0"*40`)로 PUT → **403이면 읽기 전용**(정상), 409/422면 쓰기 권한이 있으므로 중단.
    - API 키, 업로드 토큰, `saved_id`/`saved_pw`, `admin_web_*` 값이 비어 있는지.
-5. **zip 만들기:** Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\news-bot-vX.Y.Z\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
+5. **zip 만들기:** zip 이름은 `news-bot_년도월일시분.zip` 형식이다. zip을 만드는 시각 기준이고, 예를 들어 2026-11-29 15:30이면 `news-bot_202611291530.zip`이다. 버전 번호는 파일 이름에 넣지 않고 릴리스 태그로 관리한다.
+   Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\news-bot_년도월일시분\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
    - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`.
    - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe와 config만 교체한다.
-   - 결과: 프로젝트 폴더 최상위 `news-bot-vX.Y.Z.zip`. 압축 후 손상 검사와 config 재검사를 한다.
-6. **GitHub 릴리스:** `gh release create vX.Y.Z news-bot-vX.Y.Z.zip --title vX.Y.Z --notes-file <파일>`.
+   - 결과: 프로젝트 폴더 최상위 `news-bot_년도월일시분.zip`. 압축 후 손상 검사와 config 재검사를 한다.
+6. **GitHub 릴리스:** `gh release create vX.Y.Z news-bot_년도월일시분.zip --title vX.Y.Z --notes-file <파일>`. 릴리스 설명에 적는 파일 이름도 같은 이름으로 쓴다.
    - 한글 여러 줄 설명은 `--notes`로 넘기면 깨지므로 반드시 `--notes-file`을 쓴다.
    - Git Bash에서는 `gh`가 PATH에 없을 수 있다: `"/c/Program Files/GitHub CLI/gh.exe"`.
 7. **정리 (항상):**
    - **GitHub 릴리스는 최근 2개만** 남기고 삭제한다: `gh release delete <tag> --yes`. git 태그는 지우지 않는다(`--cleanup-tag` 쓰지 않음).
-   - **프로젝트 폴더의 `news-bot-v*.zip`은 최신 3개만** 남기고 삭제한다.
+   - **프로젝트 폴더의 `news-bot_*.zip`은 최신 3개만** 남기고 삭제한다. 이름의 시각 순으로 판단한다.
    - 무엇을 지웠는지 사용자에게 보고한다.
 
 ## 알아둘 구조
-- `updater.py`: GitHub 최신 릴리스 조회 및 zip 다운로드. 로그인 창 상단의 "현재 버전 / 최신 버전 [다운로드]"가 사용한다.
+- `updater.py`: GitHub 최신 릴리스 조회 및 zip 다운로드. 첨부 파일 중 `.zip`이면 이름과 관계없이 받는다. 로그인 창 상단의 "현재 버전 / 최신 버전 [다운로드]"가 사용한다.
 - `google_trends_scraper.py`: 구글 트렌드 RSS(`trends.google.co.kr/trending/rss`)가 1순위, 실패 시 Playwright 화면 수집. 제목에 한글이 없는 기사는 제외한다.
 - 썸네일 스타일 "텍스트 썸네일"은 AI 이미지 생성 없이 `thumbnail_maker`로 제목 PNG를 만든다.
 - 로그인 DB는 `pentakim41-rgb/navermake`의 `users.json`. 일반 로그인은 읽기만 하고, 계정 추가·삭제·비밀번호 변경(관리자 웹)만 쓰기 토큰이 필요하다.
