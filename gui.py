@@ -16,6 +16,7 @@ from tkinter import ttk, scrolledtext, messagebox, filedialog
 
 import config_manager
 import html_builder
+import message_board
 from scheduler import NewsScheduler
 from github_uploader import load_upload_log, save_upload_log
 from tkinter import messagebox
@@ -30,6 +31,7 @@ from input_windows import (
 
 
 GITHUB_UPLOAD_LOG_PATH = "github_uploaded_log.json"  # 업로드 완료된 html 경로를 기록해두는 파일
+MESSAGE_BOARD_APP_NAME = "네이트뉴스AI블로그"  # 메세지 게시판에 '어느 프로그램에서 온 글인지' 표시되는 이름
 
 HOURS = [str(h) for h in range(0, 24)]          # 0~23시 (24시간제)
 MINUTES = ["00", "10", "20", "30", "40", "50"]  # 10분 단위
@@ -80,9 +82,10 @@ LEGACY_IMAGE_MODELS = {
 
 
 class MainApp(tk.Tk):
-    def __init__(self):
+    def __init__(self, login_user: str = ""):
         super().__init__()
         self.title("네이트 뉴스 AI 블로그 자동 생성기")
+        self.login_user = login_user  # 메세지 게시판 글쓰기 이름 칸에 미리 넣을 로그인 아이디
 
         self.config_data = config_manager.load_config()
         self.log_queue = queue.Queue()
@@ -143,6 +146,13 @@ class MainApp(tk.Tk):
         settings_notebook.add(github_tab, text="🐙 깃허브")
         settings_notebook.add(uploaded_tab, text="📋 업로드된 글")
         settings_notebook.select(settings_tab)
+
+        # 탭 줄 맨 오른쪽 끝에 [메세지] 버튼 (누르면 웹 게시판이 브라우저로 열림)
+        message_board.add_to_notebook(
+            settings_notebook,
+            app=MESSAGE_BOARD_APP_NAME,
+            user=lambda: self.login_user,
+        )
 
         self._build_settings_panel(settings_tab)
         self._build_api_panel(api_tab)
@@ -753,8 +763,8 @@ if __name__ == "__main__":
 
     ensure_directories()
 
-    def on_login_success():
-        app = MainApp()
+    def on_login_success(username: str = ""):
+        app = MainApp(login_user=username)
         app.mainloop()
 
     from login_window import LoginWindow

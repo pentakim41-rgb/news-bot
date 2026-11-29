@@ -8,8 +8,8 @@ run.py
 from login_window import LoginWindow
 from gui import MainApp
 
-def launch_main_app():
-    app = MainApp()
+def launch_main_app(username: str = ""):
+    app = MainApp(login_user=username)
     app.mainloop()
 
 if __name__ == "__main__":

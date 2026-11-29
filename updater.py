@@ -15,7 +15,7 @@ import os
 import re
 import requests
 
-APP_VERSION = "news-bot_202611292204"
+APP_VERSION = "news-bot_202611292243"
 GITHUB_REPO = "pentakim41-rgb/news-bot"
 LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases/latest"

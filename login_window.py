@@ -402,7 +402,7 @@ class LoginWindow(tk.Tk):
             self._save_remembered_info()
             messagebox.showinfo("성공", f"환영합니다, {username}님!")
             self.destroy()
-            self.on_login_success()
+            self.on_login_success(username)
         else:
             messagebox.showerror("로그인 실패", msg)
 
