@@ -44,20 +44,28 @@ class GitHubDB:
         self.repo = repo
         self.token = token
         self.file_path = file_path
-        self.headers = {
-            "Authorization": f"token {self.token}",
-            "Accept": "application/vnd.github.v3+json"
-        }
+        self.headers = {"Accept": "application/vnd.github.v3+json"}
+        if self.token:  # 토큰이 없으면 공개 저장소를 익명으로 읽는다 (로그인은 읽기만 함)
+            self.headers["Authorization"] = f"token {self.token}"
         self.url = f"https://api.github.com/repos/{self.owner}/{self.repo}/contents/{self.file_path}"
+        self.raw_url = f"https://raw.githubusercontent.com/{self.owner}/{self.repo}/HEAD/{self.file_path}"
 
     def load_users(self) -> tuple:
         """GitHub에서 users.json 데이터를 가져옵니다. (dict, sha) 반환"""
-        res = requests.get(self.url, headers=self.headers)
+        res = requests.get(self.url, headers=self.headers, timeout=20)
         if res.status_code == 200:
             data = res.json()
             content = base64.b64decode(data['content']).decode('utf-8')
             sha = data['sha']
             return json.loads(content), sha
+        elif res.status_code in (403, 429) and not self.token:
+            # 토큰 없이 API를 너무 자주 부르면 제한(시간당 60회)에 걸린다 → 공개 raw 주소로 읽기 (sha 없음, 읽기 전용)
+            raw = requests.get(self.raw_url, timeout=20)
+            if raw.status_code == 200:
+                return json.loads(raw.content.decode('utf-8')), None
+            raise Exception(f"GitHub DB 로드 실패 (Status: {res.status_code}/{raw.status_code})")
+        elif res.status_code == 404 and not self.token:
+            raise Exception("로그인 DB(users.json)를 찾을 수 없습니다. 관리자에게 문의하세요.")
         elif res.status_code == 404:
             # 파일이 없으면 기본 관리자 계정 생성
             # 소스에 고정 비밀번호를 두지 않는다: 설정값 → 없으면 무작위 생성 후 1회 출력

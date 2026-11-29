@@ -127,7 +127,7 @@ class InitialSetupDialog(tk.Toplevel):
         ttk.Label(main_frame, text="⚙ 로그인 DB 설정 (관리자)", font=("맑은 고딕", 12, "bold")).pack(pady=(0, 8))
         ttk.Label(
             main_frame,
-            text="일반 사용자는 배포 config에 이미 설정되어 있습니다.\n관리자만 변경이 필요할 때 입력하세요.",
+            text="로그인은 기본 설정으로 바로 됩니다.\n계정 추가·삭제 등 관리자 기능을 쓸 때만 쓰기 토큰을 입력하세요.",
             foreground="#666",
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
@@ -380,7 +380,7 @@ class LoginWindow(tk.Tk):
 
     def _get_db(self):
         cfg = get_github_auth_config()
-        if not cfg["owner"] or not cfg["token"] or not cfg["repo"]:
+        if not cfg["owner"] or not cfg["repo"]:
             messagebox.showerror("설정 오류", "로그인 DB(GitHub) 설정이 없습니다.\n관리자에게 문의하거나 「⚙ 초기 설정」에서 입력하세요.")
             return None
         return GitHubDB(owner=cfg['owner'], repo=cfg['repo'], token=cfg['token'])

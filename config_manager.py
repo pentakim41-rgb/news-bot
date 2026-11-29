@@ -63,9 +63,10 @@ DEFAULT_CONFIG = {
     "schedule_minute": 0,
     "api_call_delay_sec": 8,
     "max_articles_per_cycle": 3,
-    # 로그인 DB (관리자 GitHub — 배포 시 config에 고정)
-    "github_login_owner": "",
-    "github_login_repo": "",
+    # 로그인 DB (관리자 GitHub). 공개 저장소라 위치는 비밀이 아니며, 읽기(로그인)는 토큰 없이 된다.
+    # 토큰은 관리자 기능(계정 추가·삭제·비밀번호 변경)에만 필요하다.
+    "github_login_owner": "pentakim41-rgb",
+    "github_login_repo": "navermake",
     "github_login_token": "",
     # HTML·이미지 업로드 (각 사용자 본인 GitHub)
     "github_upload_owner": "",
@@ -89,8 +90,8 @@ def _migrate_github_config(raw: dict, cfg: dict) -> None:
     if not login_token:
         login_token = raw.get("github_token", "")
 
-    cfg["github_login_owner"] = login_owner
-    cfg["github_login_repo"] = login_repo
+    cfg["github_login_owner"] = login_owner or DEFAULT_CONFIG["github_login_owner"]
+    cfg["github_login_repo"] = login_repo or DEFAULT_CONFIG["github_login_repo"]
     cfg["github_login_token"] = login_token
 
     upload_owner = raw.get("github_upload_owner", "")
