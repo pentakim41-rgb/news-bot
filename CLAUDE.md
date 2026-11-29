@@ -1,0 +1,49 @@
+# CLAUDE.md
+
+네이트/구글 트렌드 뉴스를 AI로 재작성해 블로그용 HTML을 만드는 Windows용 Tkinter 프로그램입니다.
+저장소: https://github.com/pentakim41-rgb/news-bot (Public). 답변과 안내는 한국어로 합니다.
+
+## 비밀정보 규칙 (가장 중요)
+- `config.json`, `config_*.json`(예: `config_배포용.json`), `data/`, `github_uploaded_log.json`은 절대 커밋하지 않는다. `.gitignore`에 들어 있다.
+- 새 설정 키를 추가하면 `config_manager.DEFAULT_CONFIG`와 `config.example.json`(모든 값 비움)을 함께 갱신한다.
+- 코드에 토큰, API 키, 비밀번호를 하드코딩하지 않는다. 커밋 전 `git diff --cached`에서 `ghp_`, `github_pat_`, `AIza`, `hf_` 등 패턴을 검사한다.
+- 토큰 값을 출력하거나 채팅에 옮기지 않는다. 확인이 필요하면 형식과 길이, 권한만 본다.
+
+## 릴리스 절차
+사용자가 "릴리스/커밋/푸시 해줘"라고 하면 아래 순서로 진행한다.
+
+1. **버전 올리기:** `updater.py`의 `APP_VERSION`을 새 태그 번호와 맞춘다 (예: 태그 `v1.0.4` → `"1.0.4"`). 안 맞추면 로그인 창의 업데이트 알림이 잘못 표시된다.
+2. **커밋·푸시·태그:** `git add -A` 후 비밀 패턴 검사 → 커밋 (`Release vX.Y.Z: 요약`) → `git push origin main` → `git tag vX.Y.Z` → `git push origin vX.Y.Z`.
+3. **빌드:** `python -m PyInstaller --noconfirm "네이트뉴스AI블로그.spec"` → `dist/네이트뉴스AI블로그.exe`.
+   - `build_release.bat`은 사용자 요청으로 수정하지 않는다.
+4. **배포 config 검사:** zip에는 `config_배포용.json`을 `config.json`으로 넣는다. 넣기 전에 확인:
+   - `github_login_token`이 Fine-grained(`github_pat_`)인지. Classic(`ghp_`) 토큰이면 **중단하고 사용자에게 알린다** (계정 전체 쓰기 권한이 공개됨).
+   - 읽기 전용인지: `navermake`의 `users.json`에 일부러 틀린 sha(`"0"*40`)로 PUT → **403이면 읽기 전용**(정상), 409/422면 쓰기 권한이 있으므로 중단.
+   - API 키, 업로드 토큰, `saved_id`/`saved_pw`, `admin_web_*` 값이 비어 있는지.
+5. **zip 만들기:** Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\news-bot-vX.Y.Z\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
+   - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`.
+   - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe와 config만 교체한다.
+   - 결과: 프로젝트 폴더 최상위 `news-bot-vX.Y.Z.zip`. 압축 후 손상 검사와 config 재검사를 한다.
+6. **GitHub 릴리스:** `gh release create vX.Y.Z news-bot-vX.Y.Z.zip --title vX.Y.Z --notes-file <파일>`.
+   - 한글 여러 줄 설명은 `--notes`로 넘기면 깨지므로 반드시 `--notes-file`을 쓴다.
+   - Git Bash에서는 `gh`가 PATH에 없을 수 있다: `"/c/Program Files/GitHub CLI/gh.exe"`.
+7. **정리 (항상):**
+   - **GitHub 릴리스는 최근 2개만** 남기고 삭제한다: `gh release delete <tag> --yes`. git 태그는 지우지 않는다(`--cleanup-tag` 쓰지 않음).
+   - **프로젝트 폴더의 `news-bot-v*.zip`은 최신 3개만** 남기고 삭제한다.
+   - 무엇을 지웠는지 사용자에게 보고한다.
+
+## 알아둘 구조
+- `updater.py`: GitHub 최신 릴리스 조회 및 zip 다운로드. 로그인 창 상단의 "현재 버전 / 최신 버전 [다운로드]"가 사용한다.
+- `google_trends_scraper.py`: 구글 트렌드 RSS(`trends.google.co.kr/trending/rss`)가 1순위, 실패 시 Playwright 화면 수집. 제목에 한글이 없는 기사는 제외한다.
+- 썸네일 스타일 "텍스트 썸네일"은 AI 이미지 생성 없이 `thumbnail_maker`로 제목 PNG를 만든다.
+- 로그인 DB는 `pentakim41-rgb/navermake`의 `users.json`. 일반 로그인은 읽기만 하고, 계정 추가·삭제·비밀번호 변경(관리자 웹)만 쓰기 토큰이 필요하다.
+- 관리자 웹 로그인 정보는 `config.json`의 `admin_web_user` / `admin_web_pass`에서 읽는다 (비어 있으면 거부).
+
+## 보안 관련 미해결 사항
+- `users.json`이 공개 저장소(`navermake`)에 있어 아이디 목록과 비밀번호 해시가 공개돼 있다. 비공개 저장소로 이전을 권고 중이다.
+- 예전 배포 config에 있던 Classic `repo` 토큰은 폐기 권고 중이다.
+
+## 여러 PC에서 작업할 때
+- 작업 시작 전 `git pull`.
+- 새 PC에서는 `git clone` 후 `config.json`, `config_배포용.json`, `data/`를 USB 등으로 직접 옮긴다 (git에 없음).
+- 환경: `pip install -r requirements.txt pyinstaller`, `python -m playwright install chromium`, `winget install GitHub.cli` 후 `gh auth login`.
