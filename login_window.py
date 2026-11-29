@@ -212,7 +212,7 @@ class LoginWindow(tk.Tk):
         # 버전 정보 (제목 바로 아래): 현재 버전 / 최신 버전 + 다운로드 버튼
         ver_frame = ttk.Frame(main_frame)
         ver_frame.pack(fill="x", pady=(0, 10))
-        ttk.Label(ver_frame, text=f"현재 버전  v{updater.APP_VERSION}").pack(anchor="w")
+        ttk.Label(ver_frame, text=f"현재 버전  {updater.display_version(updater.APP_VERSION)}").pack(anchor="w")
         latest_row = ttk.Frame(ver_frame)
         latest_row.pack(fill="x", pady=(2, 0))
         self.latest_label = ttk.Label(latest_row, text="최신 버전  확인 중...")
@@ -281,9 +281,9 @@ class LoginWindow(tk.Tk):
         def apply():
             self._latest_info = info
             if updater.is_newer(info["version"]):
-                self.latest_label.config(text=f"최신 버전  v{info['version']}  (새 버전!)", foreground="#c0392b")
+                self.latest_label.config(text=f"최신 버전  {updater.display_version(info['version'])}  (새 버전!)", foreground="#c0392b")
             else:
-                self.latest_label.config(text=f"최신 버전  v{info['version']}  (최신입니다)", foreground="#27ae60")
+                self.latest_label.config(text=f"최신 버전  {updater.display_version(info['version'])}  (최신입니다)", foreground="#27ae60")
             self.download_btn.config(state="normal")
 
         self._ui(apply)
@@ -298,13 +298,13 @@ class LoginWindow(tk.Tk):
             return
         if not updater.is_newer(info["version"]):
             if not messagebox.askyesno(
-                "다운로드", f"이미 최신 버전(v{updater.APP_VERSION})입니다.\n그래도 다시 받을까요?"
+                "다운로드", f"이미 최신 버전({updater.display_version(updater.APP_VERSION)})입니다.\n그래도 다시 받을까요?"
             ):
                 return
         size_mb = info.get("asset_size", 0) / 1048576
         if not messagebox.askyesno(
             "다운로드",
-            f"v{info['version']}을(를) 내려받습니다. (약 {size_mb:.0f}MB)\n"
+            f"{updater.display_version(info['version'])}을(를) 내려받습니다. (약 {size_mb:.0f}MB)\n"
             f"저장 위치: {updater.default_download_dir()}\n\n계속할까요?",
         ):
             return

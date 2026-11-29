@@ -6,14 +6,16 @@ GitHub 릴리스 기준으로 최신 버전을 확인하고, 배포 zip을 내�
 (공개 저장소라 토큰이 필요 없다. exe는 실행 중 자기 자신을 교체할 수 없으므로
  새 zip을 '다운로드' 폴더에 받아 주고, 교체는 사용자가 직접 한다.)
 
-릴리스를 올릴 때마다 APP_VERSION을 릴리스 태그(v1.0.1 → "1.0.1")와 맞춰야 한다.
+버전 이름 형식: "news-bot_년도월일시분" (예: news-bot_202611291600).
+릴리스 태그·커밋 메시지·zip 이름·APP_VERSION을 모두 같은 이름으로 맞춘다.
+버전 비교는 이름 안의 숫자(시각)로 하므로 나중에 만든 버전이 새 버전이다.
 """
 
 import os
 import re
 import requests
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "news-bot_202611292204"
 GITHUB_REPO = "pentakim41-rgb/news-bot"
 LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases/latest"
@@ -24,6 +26,12 @@ def _version_tuple(text: str) -> tuple:
     """'v1.0.1' → (1, 0, 1). 숫자가 없으면 (0,)."""
     nums = re.findall(r"\d+", text or "")
     return tuple(int(n) for n in nums) or (0,)
+
+
+def display_version(version: str) -> str:
+    """화면 표시용: 예전 숫자 버전(1.0.3)은 v1.0.3, 새 형식(news-bot_...)은 그대로."""
+    version = version or ""
+    return f"v{version}" if version[:1].isdigit() else version
 
 
 def is_newer(latest: str, current: str = APP_VERSION) -> bool:

@@ -12,20 +12,32 @@
 ## 릴리스 절차
 사용자가 "릴리스/커밋/푸시 해줘"라고 하면 아래 순서로 진행한다.
 
-1. **버전 올리기:** `updater.py`의 `APP_VERSION`을 새 태그 번호와 맞춘다 (예: 태그 `v1.0.4` → `"1.0.4"`). 안 맞추면 로그인 창의 업데이트 알림이 잘못 표시된다.
-2. **커밋·푸시·태그:** `git add -A` 후 비밀 패턴 검사 → 커밋 (`Release vX.Y.Z: 요약`) → `git push origin main` → `git tag vX.Y.Z` → `git push origin vX.Y.Z`.
+**버전 이름 규칙:** 버전은 `news-bot_년도월일시분` 하나로 관리한다 (예: 2026-11-29 22:04 → `news-bot_202611292204`). 릴리스를 시작할 때 시각을 한 번 정하고, 아래 모든 곳에 **같은 이름**을 쓴다. `v1.0.x` 같은 숫자 버전은 더 이상 쓰지 않는다 (`v1.0.3`까지가 예전 형식).
+
+| 쓰는 곳 | 값 |
+|---|---|
+| `updater.py`의 `APP_VERSION` | `news-bot_년도월일시분` |
+| 커밋 메시지 첫 줄 | `news-bot_년도월일시분: 요약` |
+| git 태그 (푸시) | `news-bot_년도월일시분` |
+| GitHub 릴리스 태그·제목 | `news-bot_년도월일시분` |
+| zip 파일 / zip 안 최상위 폴더 | `news-bot_년도월일시분.zip` / `news-bot_년도월일시분/` |
+
+버전 비교(`updater.is_newer`)는 이름 속 숫자로 하므로 나중 시각이 새 버전이고, 예전 `v1.0.3` exe도 새 형식을 새 버전으로 인식한다. 화면 표시는 `updater.display_version()`을 쓴다.
+
+1. **버전 정하기:** `NAME="news-bot_$(date +%Y%m%d%H%M)"`. `updater.py`의 `APP_VERSION`을 `NAME`으로 바꾼다. 안 맞추면 로그인 창의 업데이트 알림이 잘못 표시된다.
+2. **커밋·푸시·태그:** `git add -A` 후 비밀 패턴 검사 → 커밋 (`$NAME: 요약`) → `git push origin main` → `git tag $NAME` → `git push origin $NAME`.
 3. **빌드:** `python -m PyInstaller --noconfirm "네이트뉴스AI블로그.spec"` → `dist/네이트뉴스AI블로그.exe`.
    - `build_release.bat`은 사용자 요청으로 수정하지 않는다.
 4. **배포 config 검사:** zip에는 `config_배포용.json`을 `config.json`으로 넣는다. 넣기 전에 확인:
    - `github_login_token`이 Fine-grained(`github_pat_`)인지. Classic(`ghp_`) 토큰이면 **중단하고 사용자에게 알린다** (계정 전체 쓰기 권한이 공개됨).
    - 읽기 전용인지: `navermake`의 `users.json`에 일부러 틀린 sha(`"0"*40`)로 PUT → **403이면 읽기 전용**(정상), 409/422면 쓰기 권한이 있으므로 중단.
    - API 키, 업로드 토큰, `saved_id`/`saved_pw`, `admin_web_*` 값이 비어 있는지.
-5. **zip 만들기:** zip 이름은 `news-bot_년도월일시분.zip` 형식이다. zip을 만드는 시각 기준이고, 예를 들어 2026-11-29 15:30이면 `news-bot_202611291530.zip`이다. 버전 번호는 파일 이름에 넣지 않고 릴리스 태그로 관리한다.
-   Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\news-bot_년도월일시분\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
+5. **zip 만들기:** zip 이름은 `$NAME.zip`이다 (1번에서 정한 이름, zip 만드는 시각이 아님).
+   Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\$NAME\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
    - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`.
    - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe와 config만 교체한다.
-   - 결과: 프로젝트 폴더 최상위 `news-bot_년도월일시분.zip`. 압축 후 손상 검사와 config 재검사를 한다.
-6. **GitHub 릴리스:** `gh release create vX.Y.Z news-bot_년도월일시분.zip --title vX.Y.Z --notes-file <파일>`. 릴리스 설명에 적는 파일 이름도 같은 이름으로 쓴다.
+   - 결과: 프로젝트 폴더 최상위 `$NAME.zip`. 압축 후 손상 검사와 config 재검사를 한다.
+6. **GitHub 릴리스:** `gh release create $NAME $NAME.zip --title $NAME --notes-file <파일>`. 릴리스 설명에 적는 파일 이름도 같은 이름으로 쓴다.
    - 한글 여러 줄 설명은 `--notes`로 넘기면 깨지므로 반드시 `--notes-file`을 쓴다.
    - Git Bash에서는 `gh`가 PATH에 없을 수 있다: `"/c/Program Files/GitHub CLI/gh.exe"`.
 7. **정리 (항상):**
