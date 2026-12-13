@@ -34,12 +34,14 @@ LEGACY_IMAGE_MODELS = {
 
 LEGACY_TEXT_MODELS = {
     "Gemini 3 Flash": "Gemini 3 Flash preview",
-    "Gemini 2.5 Flash Lite": "Gemini 3.1 Flash Lite",
+    # Gemini 2.5 계열은 신규 사용자에게 제공 중단(404) → 구글 권장 모델로
+    "Gemini 2.5 Flash Lite": "Gemini 3.8 Flash",
+    "Gemini 2.5 Flash": "Gemini 3.8 Flash",
 }
 
 DEFAULT_CONFIG = {
     "text_ai_api_key": "",
-    "text_ai_model": "Gemini 3.1 Flash Lite",
+    "text_ai_model": "Gemini 3.8 Flash",
     "image_ai_api_key": "",
     "image_ai_model": "Hugging Face (FLUX Schnell, 자동 제공자)",
     "blog_style": "정보성",
@@ -74,6 +76,8 @@ DEFAULT_CONFIG = {
     "github_upload_repo1": "",
     "github_upload_repo2": "",
     "github_upload_repo3": "",
+    # 깃허브 업로드 성공 후 naver-draft-automation/naver_draft.py 자동 실행 (네이버작업 탭)
+    "naver_auto_run_after_upload": True,
     # 관리자 웹(127.0.0.1:5000) 로그인 — 비워 두면 관리자 웹 로그인이 거부됨
     "admin_web_user": "",
     "admin_web_pass": "",

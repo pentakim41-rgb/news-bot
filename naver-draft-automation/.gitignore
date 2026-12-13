@@ -1,0 +1,9 @@
+# 로그인 정보/개인 기록은 GitHub에 올리지 마세요.
+credentials.json
+login_state.json
+chrome-profile/
+chromium-profile/
+state.json
+logs/
+__pycache__/
+.run.lock

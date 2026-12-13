@@ -2,7 +2,7 @@
 """
 gui.py
 -------
-좌측: 설정 패널 (설정 / API설정 / 깃허브 / 업로드된 글 탭)
+좌측: 설정 패널 (설정 / API설정 / 깃허브 / 업로드된 글 / 네이버작업 탭)
 우측: 실시간 로그 패널
 두 패널을 동시에 볼 수 있도록 좌우로 배치한다.
 """
@@ -17,6 +17,7 @@ from tkinter import ttk, scrolledtext, messagebox, filedialog
 import config_manager
 import html_builder
 import message_board
+import naver_runner
 from scheduler import NewsScheduler
 from github_uploader import load_upload_log, save_upload_log
 from tkinter import messagebox
@@ -36,7 +37,9 @@ MESSAGE_BOARD_APP_NAME = "네이트뉴스AI블로그"  # 메세지 게시판에 
 HOURS = [str(h) for h in range(0, 24)]          # 0~23시 (24시간제)
 MINUTES = ["00", "10", "20", "30", "40", "50"]  # 10분 단위
 
-TEXT_MODELS = ["Gemini 3 Flash preview", "Gemini 2.5 Flash", "Gemini 3.1 Flash Lite"]
+# Gemini 2.5 계열은 신규 사용자에게 제공 중단(404)되어 목록에서 뺐다.
+TEXT_MODELS = ["Gemini 3.8 Flash", "Gemini 3.5 Flash Lite", "Gemini 3.1 Flash Lite",
+               "Gemini 3 Flash preview"]
 IMAGE_MODELS = [
     "Hugging Face (FLUX Schnell, 자동 제공자)",
     "Hugging Face (SDXL, 자동 제공자)",
@@ -66,6 +69,9 @@ EXPOSURE_STRATEGIES = [
     ("GEO", "AI 인용 — ChatGPT·Perplexity 등 생성형 AI 인용 최적화"),
 ]
 
+# 네이버작업 탭 '예약저장'에서 고를 수 있는 시간(분). 네이버 예약 시각은 10분 단위다.
+NAVER_RESERVE_MINUTES = [10, 20, 30]
+
 # 화면 드롭다운 목록에 더 이상 존재하지 않는 예전(레거시) 모델명 -> 새 모델명 매핑.
 # "자동 (무료 우선)"은 다른 모델로 넘기지 않도록 HF FLUX로 고정한다.
 LEGACY_IMAGE_MODELS = {
@@ -90,6 +96,16 @@ class MainApp(tk.Tk):
         self.config_data = config_manager.load_config()
         self.log_queue = queue.Queue()
 
+        # 네이버작업: 깃허브 업로드 성공 후 naver_draft.py 실행 (스케줄러 스레드에서도 읽으므로 일반 bool로 둔다)
+        self.naver_runner = naver_runner.NaverDraftRunner(
+            log=self._log_from_thread,
+            # 오늘 깃허브 글 목록을 읽을 때 업로드 토큰을 쓴다 (없으면 토큰 없이 읽는다)
+            get_github_token=lambda: config_manager.get_github_upload_config().get("token", ""),
+        )
+        self.naver_auto_run = bool(self.config_data.get("naver_auto_run_after_upload", True))
+        # 설정 탭 ▶ 실행 시작으로 켜지고 ■ 실행 중지로 꺼진다. 꺼져 있으면 업로드 후 네이버작업을 하지 않는다.
+        self.naver_chain_active = False
+
         # 저장된 창 크기가 있으면 그 크기로, 없으면 기본값으로 시작
         saved_geometry = self.config_data.get("window_geometry", "1200x900")
         self.geometry(saved_geometry)
@@ -102,16 +118,26 @@ class MainApp(tk.Tk):
         self.scheduler = NewsScheduler(
             get_config_func=self._get_current_config,
             log=self._log_from_thread,
-            on_github_uploaded=lambda _path: self.after(0, self._refresh_uploaded_list),
+            on_github_uploaded=self._on_github_uploaded,
+            on_cycle_done=self._on_cycle_done,
         )
 
         self.after(200, self._poll_log_queue)
+        self.after(500, self._poll_naver_status)
 
         # 창을 닫을 때 현재 크기를 저장
         self.protocol("WM_DELETE_WINDOW", self._on_close)
-    
+
     def _on_close(self):
         """창을 닫을 때 현재 크기를 config에 저장해서 다음 실행 때 복원."""
+        if self.naver_runner.is_running():
+            if not messagebox.askyesno(
+                "네이버작업 실행 중",
+                "네이버작업(naver_draft.py 실행 또는 네이버 로그인)이 실행 중입니다.\n"
+                "창을 닫으면 네이버작업도 함께 중지됩니다. 닫을까요?",
+            ):
+                return
+            self.naver_runner.stop()
         cfg = config_manager.load_config()
         cfg["window_geometry"] = self.geometry()
         config_manager.save_config(cfg)
@@ -141,10 +167,12 @@ class MainApp(tk.Tk):
         api_tab = ttk.Frame(settings_notebook)
         github_tab = ttk.Frame(settings_notebook)
         uploaded_tab = ttk.Frame(settings_notebook)
+        naver_tab = ttk.Frame(settings_notebook)
         settings_notebook.add(settings_tab, text="⚙ 설정")
         settings_notebook.add(api_tab, text="🔑 API설정")
         settings_notebook.add(github_tab, text="🐙 깃허브")
         settings_notebook.add(uploaded_tab, text="📋 업로드된 글")
+        settings_notebook.add(naver_tab, text="네이버작업")
         settings_notebook.select(settings_tab)
 
         # 탭 줄 맨 오른쪽 끝에 [메세지] 버튼 (누르면 웹 게시판이 브라우저로 열림)
@@ -158,6 +186,7 @@ class MainApp(tk.Tk):
         self._build_api_panel(api_tab)
         self._build_github_panel(github_tab)
         self._build_uploaded_list_panel(uploaded_tab)
+        self._build_naver_panel(naver_tab)
         self._build_log_panel(log_frame)
 
     def _build_scrollable_panel(self, parent):
@@ -368,7 +397,7 @@ class MainApp(tk.Tk):
 
         row3 = ttk.Frame(schedule_box)
         row3.pack(fill="x", pady=(10, 0))
-        ttk.Label(row3, text="사이클당 최대 기사 수").pack(side="left")
+        ttk.Label(row3, text="한번 실행시 글쓰는 수").pack(side="left")
         self.max_articles_entry = ttk.Entry(row3, width=8)
         self.max_articles_entry.pack(side="left", padx=8)
 
@@ -568,6 +597,337 @@ class MainApp(tk.Tk):
         self._refresh_uploaded_list()
         self._append_log(f"[업로드 목록] {count}개 항목을 목록에서 삭제했습니다.")
 
+    # ---------------------------------------------------------- 네이버작업 탭
+    def _build_naver_panel(self, parent):
+        box = ttk.Frame(parent, padding=12)
+        box.pack(fill="both", expand=True)
+
+        ttk.Label(
+            box,
+            text="설정 탭의 ▶ 실행 시작을 누르면 설정한 간격마다 깃허브에 글을 올리고,\n"
+                 "그 사이클이 끝나면 이번에 올린 글을 네이버 블로그에 씁니다\n"
+                 "(naver_draft.py). ■ 실행 중지는 둘 다 멈춥니다.\n"
+                 "진행 기록과 종료 코드는 오른쪽 실시간 로그에\n"
+                 "[네이버]로 표시됩니다.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(0, 10))
+
+        # ① 네이버 로그인 — naver_draft.py --login 실행 (naver-draft-automation의 시작하기.bat과 같은 방식)
+        saved_id, _has_saved_password = naver_runner.saved_credential_info()
+        login_box = ttk.LabelFrame(box, text="① 네이버 로그인", padding=10)
+        login_box.pack(fill="x", pady=6)
+        ttk.Label(
+            login_box,
+            text="처음 한 번, 또는 로그인이 풀렸을 때만 하면 됩니다.\n"
+                 "비밀번호를 비워두면 열리는 크롬에서 직접 로그인합니다.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+
+        id_row = ttk.Frame(login_box)
+        id_row.pack(fill="x", pady=2)
+        ttk.Label(id_row, text="아이디", width=8).pack(side="left")
+        self.naver_id_var = tk.StringVar(value=saved_id)
+        self.naver_id_entry = ttk.Entry(id_row, textvariable=self.naver_id_var)
+        self.naver_id_entry.pack(side="left", fill="x", expand=True)
+
+        pw_row = ttk.Frame(login_box)
+        pw_row.pack(fill="x", pady=2)
+        ttk.Label(pw_row, text="비밀번호", width=8).pack(side="left")
+        # 비밀번호는 화면 변수에만 잠깐 두고 config.json에는 저장하지 않는다.
+        self.naver_pw_var = tk.StringVar()
+        self.naver_pw_entry = ttk.Entry(pw_row, textvariable=self.naver_pw_var, show="*")
+        self.naver_pw_entry.pack(side="left", fill="x", expand=True)
+
+        # 기본은 켬: 저장해 두어야 로그인이 풀렸을 때 naver_draft.py가 스스로 다시 로그인한다.
+        self.naver_save_cred_var = tk.BooleanVar(value=True)
+        self.naver_save_cred_check = ttk.Checkbutton(
+            login_box, text="아이디, 비밀번호 저장", variable=self.naver_save_cred_var)
+        self.naver_save_cred_check.pack(anchor="w", pady=(4, 0))
+        self.naver_saved_pw_label = ttk.Label(login_box, text="", foreground="#666", justify="left")
+        self.naver_saved_pw_label.pack(anchor="w")
+
+        login_btn_row = ttk.Frame(login_box)
+        login_btn_row.pack(fill="x", pady=(6, 0))
+        self.naver_login_button = ttk.Button(
+            login_btn_row, text="네이버 로그인", command=self._on_naver_login_clicked)
+        self.naver_login_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.naver_login_done_button = ttk.Button(
+            login_btn_row, text="로그인 완료", command=self._on_naver_login_done_clicked)
+        self.naver_login_done_button.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ttk.Label(
+            login_box,
+            text="자동 로그인이 안 되거나 보안 확인이 뜨면, 열린 크롬에서\n"
+                 "직접 마친 뒤 [로그인 완료]를 누르세요.\n"
+                 "'로그인 상태 유지'는 꼭 체크해 주세요.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(6, 0))
+        self._refresh_naver_saved_label()
+
+        auto_box = ttk.LabelFrame(box, text="② 이어서 진행", padding=10)
+        auto_box.pack(fill="x", pady=6)
+        self.naver_auto_var = tk.BooleanVar(value=self.naver_auto_run)
+        ttk.Checkbutton(
+            auto_box,
+            text="깃허브 업로드 성공 후 네이버작업까지 진행",
+            variable=self.naver_auto_var,
+            command=self._on_naver_auto_toggled,
+        ).pack(anchor="w")
+
+        # 깃허브에는 올라갔지만 네이버에는 아직 안 쓴 글을 따로 쓰는 버튼 (깃허브 업로드 없이 naver_draft.py만 실행)
+        write_row = ttk.Frame(auto_box)
+        write_row.pack(fill="x", pady=(8, 0))
+        self.naver_write_button = ttk.Button(
+            write_row, text="깃허브글 네이버에 글쓰기", command=self._on_naver_write_clicked)
+        self.naver_write_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.naver_write_stop_button = ttk.Button(
+            write_row, text="중지", command=self._on_naver_write_stop_clicked)
+        self.naver_write_stop_button.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ttk.Label(
+            auto_box,
+            text="오늘 깃허브에 올라간 글 중 가장 최근 것부터, 네이버에 안 쓴 글을\n"
+                 "'한번 실행시 글쓰는 수'만큼만 씁니다. 더 오래된 안 쓴 글은 쓰지 않습니다.\n"
+                 "(위 체크를 꺼 두어 네이버에 못 쓴 글을 이어서 쓸 때 사용)",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(4, 0))
+
+        # 네이버 발행 옵션 — naver-draft-automation/config.json의 publishDelayMinutes
+        # (시작하기.bat 화면과 같은 설정. -1=임시저장, 0=즉시 발행, 1 이상=그만큼 뒤 발행)
+        ttk.Separator(auto_box).pack(fill="x", pady=(10, 6))
+        ttk.Label(auto_box, text="네이버글 발행 옵션").pack(anchor="w")
+        publish_row = ttk.Frame(auto_box)
+        publish_row.pack(fill="x", pady=(4, 0))
+        self.naver_publish_mode_var = tk.StringVar()
+        self.naver_publish_radios = []
+        for label in ("즉시발행", "임시저장", "예약저장"):
+            radio = ttk.Radiobutton(publish_row, text=label, value=label,
+                                    variable=self.naver_publish_mode_var,
+                                    command=self._on_naver_publish_changed)
+            radio.pack(side="left", padx=(0, 10))
+            self.naver_publish_radios.append(radio)
+        self.naver_publish_minutes_combo = ttk.Combobox(
+            publish_row, state="readonly", width=6,
+            values=[f"{m}분" for m in NAVER_RESERVE_MINUTES])
+        self.naver_publish_minutes_combo.pack(side="left")
+        self.naver_publish_minutes_combo.bind(
+            "<<ComboboxSelected>>", lambda _e: self._on_naver_publish_changed())
+        ttk.Label(publish_row, text="뒤 예약 발행").pack(side="left", padx=(4, 0))
+        self.naver_publish_desc_label = ttk.Label(auto_box, text="", foreground="#666", justify="left")
+        self.naver_publish_desc_label.pack(anchor="w", pady=(4, 0))
+        self._apply_naver_publish_to_ui(naver_runner.load_publish_delay())
+
+        status_box = ttk.LabelFrame(box, text="③ 실행 상태", padding=10)
+        status_box.pack(fill="x", pady=6)
+        self.naver_script_label = ttk.Label(status_box, text="", justify="left")
+        self.naver_script_label.pack(anchor="w")
+        self.naver_state_label = ttk.Label(status_box, text="")
+        self.naver_state_label.pack(anchor="w", pady=(6, 0))
+        self.naver_result_label = ttk.Label(status_box, text="")
+        self.naver_result_label.pack(anchor="w")
+        self.naver_login_result_label = ttk.Label(status_box, text="")
+        self.naver_login_result_label.pack(anchor="w")
+
+        ttk.Label(
+            box,
+            text="발행 옵션은 naver-draft-automation 폴더의 시작하기.bat\n"
+                 "화면과 같은 설정(config.json)을 씁니다.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(12, 0))
+
+        self._naver_prev_job = None
+        self._refresh_naver_status()
+
+    def _refresh_naver_saved_label(self):
+        _saved_id, has_saved_password = naver_runner.saved_credential_info()
+        if has_saved_password:
+            text = "저장된 비밀번호: 있음 (암호화 저장됨.\n바꾸려면 새 비밀번호를 넣고 로그인하세요)"
+        else:
+            text = "저장된 비밀번호: 없음"
+        self.naver_saved_pw_label.config(text=text)
+
+    @staticmethod
+    def _naver_result_text(result) -> str:
+        if result is None:
+            return "아직 실행하지 않았습니다"
+        if result["code"] is None:
+            return f"{result['finished_at']} 실행하지 못함 (로그 확인)"
+        if result["stopped"]:
+            return f"{result['finished_at']} 중지됨 (종료 코드 {result['code']})"
+        outcome = "정상" if result["code"] == 0 else "실패"
+        return f"{result['finished_at']} 종료 코드 {result['code']} ({outcome})"
+
+    def _refresh_naver_status(self):
+        runner = self.naver_runner
+        script = naver_runner.script_display_path()
+        if naver_runner.script_exists():
+            self.naver_script_label.config(text=f"실행 파일: {script} (있음)", foreground="")
+        else:
+            self.naver_script_label.config(text=f"실행 파일: {script}\n(없음 — 실행할 수 없습니다)", foreground="#c00")
+
+        job = runner.current_job()
+        if job == naver_runner.JOB_LOGIN:
+            text = f"상태: 네이버 로그인 중 ({runner.started_at} 시작)"
+        elif job == naver_runner.JOB_DRAFT:
+            text = f"상태: 실행 중 ({runner.started_at} 시작)"
+        else:
+            text = "상태: 대기 중"
+        if job and runner.has_pending():
+            text += " · 끝나면 한 번 더 실행"
+        self.naver_state_label.config(text=text, foreground="#c00" if job else "#666")
+
+        # 로그인과 글 넣기는 같은 크롬 프로필을 쓰므로, 무언가 실행 중이면 로그인 버튼을 막는다.
+        idle = job is None
+        for widget in (self.naver_login_button, self.naver_id_entry,
+                       self.naver_pw_entry, self.naver_save_cred_check):
+            widget.state(["!disabled"] if idle else ["disabled"])
+        self.naver_login_done_button.state(
+            ["!disabled"] if job == naver_runner.JOB_LOGIN else ["disabled"])
+        self.naver_write_button.state(["!disabled"] if idle else ["disabled"])
+        self.naver_write_stop_button.state(
+            ["!disabled"] if job == naver_runner.JOB_DRAFT else ["disabled"])
+
+        self.naver_result_label.config(
+            text=f"마지막 네이버작업: {self._naver_result_text(runner.last_result)}")
+        self.naver_login_result_label.config(
+            text=f"마지막 로그인: {self._naver_result_text(runner.last_login_result)}")
+
+        # 로그인이 끝나면 입력했던 비밀번호를 화면에서 지우고 저장 상태를 다시 표시한다.
+        if self._naver_prev_job == naver_runner.JOB_LOGIN and job != naver_runner.JOB_LOGIN:
+            self.naver_pw_var.set("")
+            saved_id, _ = naver_runner.saved_credential_info()
+            if saved_id and not self.naver_id_var.get().strip():
+                self.naver_id_var.set(saved_id)
+            self._refresh_naver_saved_label()
+        self._naver_prev_job = job
+
+    def _poll_naver_status(self):
+        self._refresh_naver_status()
+        self.after(500, self._poll_naver_status)
+
+    def _on_naver_auto_toggled(self):
+        enabled = bool(self.naver_auto_var.get())
+        self.naver_auto_run = enabled
+        cfg = config_manager.load_config()
+        cfg["naver_auto_run_after_upload"] = enabled
+        config_manager.save_config(cfg)
+        self.config_data = config_manager.load_config()
+        self._append_log(f"[네이버작업] 깃허브 업로드 성공 후 네이버작업까지 진행: {'켬' if enabled else '끔'}")
+
+    def _apply_naver_publish_to_ui(self, delay: int):
+        """발행 방식 값(-1/0/분)을 라디오 버튼·드롭박스에 표시한다."""
+        if delay > 0:
+            self.naver_publish_mode_var.set("예약저장")
+            self.naver_publish_minutes_combo.set(f"{delay}분")
+        else:
+            self.naver_publish_mode_var.set("즉시발행" if delay == 0 else "임시저장")
+            if not self.naver_publish_minutes_combo.get():
+                self.naver_publish_minutes_combo.set(f"{NAVER_RESERVE_MINUTES[0]}분")
+        self._refresh_naver_publish_desc()
+
+    def _current_naver_publish_delay(self) -> int:
+        mode = self.naver_publish_mode_var.get()
+        if mode == "즉시발행":
+            return 0
+        if mode == "예약저장":
+            try:
+                return max(1, int(self.naver_publish_minutes_combo.get().replace("분", "")))
+            except ValueError:
+                return NAVER_RESERVE_MINUTES[0]
+        return -1
+
+    def _refresh_naver_publish_desc(self):
+        delay = self._current_naver_publish_delay()
+        reserve = delay > 0
+        self.naver_publish_minutes_combo.config(state="readonly" if reserve else "disabled")
+        if delay < 0:
+            text = "임시저장까지만 합니다. 발행은 네이버에서 직접 확인 후 누르세요."
+        elif delay == 0:
+            text = "글을 넣자마자 바로 발행합니다."
+        else:
+            text = (f"네이버 예약 발행: 지금 시각 + {delay}분을 10분 단위로 올린 시각으로\n"
+                    "예약합니다 (예: 21:03 + 10분 → 21:20). 이후 발행은 네이버가 합니다.")
+        self.naver_publish_desc_label.config(text=text)
+
+    def _on_naver_publish_changed(self):
+        delay = self._current_naver_publish_delay()
+        self._refresh_naver_publish_desc()
+        if naver_runner.save_publish_delay(delay):
+            names = {-1: "임시저장", 0: "즉시발행"}
+            self._append_log(f"[네이버작업] 발행 옵션: {names.get(delay, f'예약저장 ({delay}분 뒤 네이버 예약 발행)')} "
+                             "(다음 네이버 글쓰기부터 적용)")
+        else:
+            messagebox.showerror(
+                "저장 실패",
+                f"발행 옵션을 저장하지 못했습니다.\n{os.path.join(naver_runner.NAVER_DIR, 'config.json')}")
+            self._apply_naver_publish_to_ui(naver_runner.load_publish_delay())
+
+    def _on_naver_write_clicked(self):
+        """깃허브 업로드 없이 naver_draft.py만 실행한다. 오늘 깃허브 글 중 네이버에 안 쓴 글을
+        가장 최근 것부터 '한번 실행시 글쓰는 수'만큼만 쓴다."""
+        if not naver_runner.script_exists():
+            messagebox.showwarning("확인", f"실행 파일이 없습니다.\n{naver_runner.SCRIPT_PATH}")
+            return
+        self.naver_runner.request_run("깃허브글 네이버에 글쓰기 버튼", limit=self._naver_write_limit())
+        self._refresh_naver_status()
+
+    def _on_naver_write_stop_clicked(self):
+        self.naver_runner.stop(job=naver_runner.JOB_DRAFT)
+        self._refresh_naver_status()
+
+    def _on_naver_login_clicked(self):
+        if not naver_runner.script_exists():
+            messagebox.showwarning("확인", f"실행 파일이 없습니다.\n{naver_runner.SCRIPT_PATH}")
+            return
+        user_id = self.naver_id_var.get().strip()
+        password = self.naver_pw_var.get()
+        save = bool(self.naver_save_cred_var.get())
+        if password and not user_id:
+            messagebox.showwarning("확인", "아이디를 입력해주세요.")
+            return
+        _saved_id, has_saved_password = naver_runner.saved_credential_info()
+        if not save and has_saved_password:
+            # naver_draft.py --login은 저장을 끄고 로그인하면 저장된 정보를 지운다.
+            if not messagebox.askyesno(
+                    "확인",
+                    "'아이디, 비밀번호 저장'을 끄고 로그인하면\n"
+                    "저장된 아이디와 비밀번호가 삭제됩니다.\n"
+                    "로그인이 풀렸을 때 자동으로 다시 로그인하지 못합니다.\n계속할까요?"):
+                return
+        if not self.naver_runner.request_login(user_id, password, save):
+            messagebox.showinfo("확인", "네이버작업이 실행 중입니다. 끝난 뒤 다시 눌러주세요.")
+            return
+        self._refresh_naver_status()
+
+    def _on_naver_login_done_clicked(self):
+        if not self.naver_runner.send_login_done():
+            self._append_log("[네이버] 로그인이 진행 중이 아닙니다. [네이버 로그인]부터 눌러주세요.")
+        self._refresh_naver_status()
+
+    def _naver_write_limit(self) -> int:
+        """네이버에 한 번에 쓸 글 수 = 설정 탭의 '한번 실행시 글쓰는 수'."""
+        try:
+            return max(1, int(config_manager.load_config().get("max_articles_per_cycle", 1)))
+        except (TypeError, ValueError):
+            return 1
+
+    def _on_github_uploaded(self, html_path: str):
+        """깃허브 업로드에 성공한 글마다 스케줄러 스레드에서 불린다.
+        업로드가 실패하거나 이미 올린 글이라 건너뛴 경우에는 불리지 않는다."""
+        self.after(0, self._refresh_uploaded_list)
+
+    def _on_cycle_done(self, uploaded_count: int):
+        """사이클(설정 탭에서 정한 간격마다 한 번)이 끝나면 스케줄러 스레드에서 불린다.
+        이번 사이클에 깃허브에 올린 글이 있으면, 오늘 깃허브 글 중 네이버에 안 쓴 글을
+        가장 최근 것부터 올린 개수만큼만 쓴다. 업로드가 모두 실패했으면 실행하지 않는다."""
+        # ■ 실행 중지를 누른 뒤에는 네이버작업을 새로 시작하지 않는다.
+        if uploaded_count <= 0 or not (self.naver_auto_run and self.naver_chain_active):
+            return
+        self.naver_runner.request_run(f"이번 사이클 깃허브 업로드 {uploaded_count}개", limit=uploaded_count)
+
     # ---------------------------------------------------------- 깃허브 탭 로직
     def _load_github_upload_log(self) -> dict:
         return load_upload_log(GITHUB_UPLOAD_LOG_PATH)
@@ -701,7 +1061,7 @@ class MainApp(tk.Tk):
             cfg["api_call_delay_sec"] = int(self.delay_entry.get())
             cfg["max_articles_per_cycle"] = int(self.max_articles_entry.get())
         except ValueError:
-            messagebox.showerror("입력 오류", "딜레이(초)와 최대 기사 수는 숫자로 입력해주세요.")
+            messagebox.showerror("입력 오류", "딜레이(초)와 한번 실행시 글쓰는 수는 숫자로 입력해주세요.")
             return
 
         config_manager.save_config(cfg)
@@ -719,11 +1079,17 @@ class MainApp(tk.Tk):
         if cfg.get("news_source") == "직접입력" and not (cfg.get("manual_article_text", "") or "").strip():
             messagebox.showwarning("확인", "'직접입력' 버튼을 눌러 사용할 원본 글을 먼저 저장해주세요.")
             return
+        # 실행 시작 = 깃허브 업로드 → (성공하면) 네이버작업까지 이어서 진행
+        self.naver_chain_active = True
         self.scheduler.start()
         self.status_label.config(text="상태: 실행 중", foreground="#c00")
 
     def _on_stop_clicked(self):
+        # 실행 중지 = 글 생성·업로드와 네이버작업(naver_draft.py)을 함께 멈춘다.
+        # 네이버작업 탭에서 진행 중인 로그인은 끊지 않는다.
+        self.naver_chain_active = False
         self.scheduler.stop()
+        self.naver_runner.stop(job=naver_runner.JOB_DRAFT)
         self.status_label.config(text="상태: 중지 요청됨", foreground="#666")
 
     def _get_db(self):

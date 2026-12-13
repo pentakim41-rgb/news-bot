@@ -1,6 +1,6 @@
 {
   "text_ai_api_key": "",
-  "text_ai_model": "Gemini 3.1 Flash Lite",
+  "text_ai_model": "Gemini 3.8 Flash",
   "image_ai_api_key": "",
   "image_ai_model": "Hugging Face (FLUX Schnell, 자동 제공자)",
   "blog_style": "정보성",
@@ -28,6 +28,7 @@
   "github_upload_repo1": "",
   "github_upload_repo2": "",
   "github_upload_repo3": "",
+  "naver_auto_run_after_upload": true,
   "admin_web_user": "",
   "admin_web_pass": ""
 }

@@ -39,6 +39,13 @@ def _body_line_height_override(body_class: str) -> str:
     )
 
 
+# 본문 끝(핵심 요약)과 해시태그 사이 빈 줄 3개.
+# naver_draft.py는 <style>을 지우고 본문 HTML을 네이버 편집기에 붙여넣으므로,
+# CSS 여백이 아니라 빈 문단으로 넣어야 네이버 글에도 빈 줄이 남는다.
+TAGS_GAP_LINES = 3
+TAGS_GAP_HTML = "\n".join(['<p class="tags-gap">&nbsp;</p>'] * TAGS_GAP_LINES)
+
+
 def _normalize_design_style(design_style: str) -> str:
     style = (design_style or "").strip()
     return DESIGN_STYLE_ALIASES.get(style, style or "미니멀 클린형")
@@ -57,16 +64,17 @@ def _build_tags_html(hashtags: list, design_style: str) -> str:
             parts.append(
                 f'<span class="tag" style="border:2px solid {color}; color:{color};">{tag}</span>'
             )
-        return "\n".join(parts)
+        return " ".join(parts)
 
     if design_style == "다크모드 프리미엄형":
-        return "\n".join(
+        return " ".join(
             f'<span class="tag">{tag}</span>'
             for tag in tags
         )
 
-    # 미니멀 클린형: 칩(pill) 없이 가운뎃점으로 구분한 담백한 텍스트 목록
-    return '<span class="tag-list">' + "<span class=\"tag-sep\">·</span>".join(
+    # 미니멀 클린형: 칩(pill) 없이 띄어쓰기 한 칸으로 구분한 담백한 텍스트 목록
+    # (네이버에 붙여넣으면 CSS 여백이 사라지므로 실제 띄어쓰기 문자로 구분한다)
+    return '<span class="tag-list">' + " ".join(
         f'<span class="tag">{tag}</span>' for tag in tags
     ) + "</span>"
 
@@ -321,7 +329,6 @@ def _get_design_assets(design_style: str) -> dict:
   }
   body.theme-minimal .tag-list { font-size: 12px; letter-spacing: 0.03em; }
   body.theme-minimal .tag { display: inline; color: #999; }
-  body.theme-minimal .tag-sep { color: #ccc; margin: 0 10px; }
   body.theme-minimal a.source {
     display: block; margin-top: 20px; text-align: center;
     color: #bbb; font-size: 11px; letter-spacing: 0.1em;
@@ -659,6 +666,7 @@ def build_html(generated: dict, image_path: str,
 {assets["head_close"]}
 
 {body_html}
+{TAGS_GAP_HTML}
 <div class="tags">
 {hashtags_html}
 </div>

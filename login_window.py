@@ -8,6 +8,7 @@ login_window.py
 
 import os
 import subprocess
+import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -16,6 +17,9 @@ from auth_manager import GitHubDB, get_github_auth_config
 import admin_web
 import config_manager
 import updater
+
+# 배포본(PyInstaller exe)으로 실행 중인지. 배포본에서는 로그인 DB 위치를 바꾸는 '초기 설정'을 막는다.
+IS_RELEASE_BUILD = bool(getattr(sys, "frozen", False))
 
 
 class AdminLoginDialog(tk.Toplevel):
@@ -257,8 +261,11 @@ class LoginWindow(tk.Tk):
         bottom_frame = ttk.Frame(main_frame)
         bottom_frame.pack(fill="x", side="bottom", pady=(10, 0))
 
-        setup_btn = ttk.Button(bottom_frame, text="⚙ 초기 설정", command=self._handle_initial_setup)
-        setup_btn.pack(side="left")
+        # 배포본(exe)에서는 숨긴다: 로그인 DB 위치는 프로그램 기본값(pentakim41-rgb/navermake)을 쓴다.
+        # 소스(gui.py)로 실행할 때만 보인다.
+        if not IS_RELEASE_BUILD:
+            setup_btn = ttk.Button(bottom_frame, text="⚙ 초기 설정", command=self._handle_initial_setup)
+            setup_btn.pack(side="left")
 
         admin_btn = ttk.Button(bottom_frame, text="⚙ 관리자모드", command=self._handle_admin_mode)
         admin_btn.pack(side="right")
@@ -407,7 +414,9 @@ class LoginWindow(tk.Tk):
             messagebox.showerror("로그인 실패", msg)
 
     def _handle_initial_setup(self):
-        """초기 설정 버튼 클릭 시 GitHub 설정 팝업창을 띄웁니다."""
+        """초기 설정 버튼 클릭 시 GitHub 설정 팝업창을 띄웁니다. 배포본에서는 아무것도 하지 않습니다."""
+        if IS_RELEASE_BUILD:
+            return
         InitialSetupDialog(self)
 
     def _handle_admin_mode(self):

@@ -1,0 +1,532 @@
+# -*- coding: utf-8 -*-
+"""
+naver_runner.py
+----------------
+네이버 블로그 자동화 프로그램(naver-draft-automation/naver_draft.py)을 실행한다.
+화면은 gui.py의 "네이버작업" 탭이다.
+
+- naver_draft.py는 고치지 않고 subprocess로 실행만 한다.
+  * 글 넣기: `python naver_draft.py` (깃허브 업로드 성공 후)
+  * 로그인: `python naver_draft.py --login`
+    naver-draft-automation의 gui.py와 같은 방식이다. 아이디/비밀번호는 명령줄에 넣지 않고,
+    표준입력 첫 줄(JSON)로 넘긴다. 직접 로그인해야 할 때는 표준입력에 엔터를 보내
+    "로그인 완료"를 알린다.
+- 출력(표준 출력과 오류 출력)은 한 줄씩 log 함수로 넘기고, 끝나면 종료 코드를 남긴다.
+- 둘 다 같은 크롬 프로필을 쓰므로 한 번에 하나만 실행한다. 실행 중에 글 넣기 요청이 오면
+  지금 작업이 끝난 뒤 한 번 더 실행한다. naver_draft.py는 시작할 때 오늘 글 목록을 한 번만
+  읽기 때문에, 실행 중에 새로 올라간 글은 다음 실행이 있어야 처리된다.
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+import requests
+
+if getattr(sys, "frozen", False):
+    BASE_DIR = os.path.dirname(sys.executable)
+else:
+    BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+NAVER_DIR = os.path.join(BASE_DIR, "naver-draft-automation")
+SCRIPT_PATH = os.path.join(NAVER_DIR, "naver_draft.py")
+# naver_draft.py가 실행하는 동안 만드는 잠금 파일. 내용은 그 프로세스 번호다.
+LOCK_PATH = os.path.join(NAVER_DIR, ".run.lock")
+# naver_draft.py --login이 저장하는 아이디와 암호화된 비밀번호 (Windows DPAPI)
+CREDENTIALS_PATH = os.path.join(NAVER_DIR, "credentials.json")
+# naver_draft.py의 설정과 처리 기록 (처리 기록에 있는 깃허브 글은 naver_draft.py가 건너뛴다)
+NAVER_CONFIG_PATH = os.path.join(NAVER_DIR, "config.json")
+STATE_PATH = os.path.join(NAVER_DIR, "state.json")
+# naver_draft.py의 기본 설정과 같은 값 (config.json에 없을 때)
+NAVER_DEFAULTS = {"repo": "pentakim41-rgb/navermake", "branch": "main", "postsDir": "posts"}
+KST = timezone(timedelta(hours=9))
+SKIP_STATUS = "skipped_older_by_newsbot"  # news-bot이 '최신 글만 쓰기'로 건너뛴 글
+
+LOG_PREFIX = "[네이버]"
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # 검은 콘솔 창을 띄우지 않는다
+
+JOB_DRAFT = "draft"
+JOB_LOGIN = "login"
+
+
+def script_exists() -> bool:
+    return os.path.isfile(SCRIPT_PATH)
+
+
+def script_display_path() -> str:
+    """화면 표시용 경로 (프로그램 폴더 기준)."""
+    try:
+        return os.path.relpath(SCRIPT_PATH, BASE_DIR)
+    except ValueError:  # 드라이브가 다르면 상대 경로를 만들 수 없다
+        return SCRIPT_PATH
+
+
+def saved_credential_info() -> tuple[str, bool]:
+    """credentials.json에서 저장된 아이디와 비밀번호 저장 여부만 읽는다.
+    비밀번호는 복호화하지 않는다 (naver-draft-automation의 gui.py와 같은 방식).
+    반환: (저장된 아이디, 비밀번호 저장 여부)"""
+    try:
+        with open(CREDENTIALS_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        return str(data.get("user_id", "")).strip(), bool(data.get("password_dpapi_b64"))
+    except Exception:  # noqa: BLE001 — 파일이 없거나 깨졌으면 저장된 정보가 없는 것으로 본다
+        return "", False
+
+
+def find_python() -> str | None:
+    """`python` 명령(PATH의 python)으로 실행한다. 못 찾으면 이 프로그램을 돌리는 python을 쓴다."""
+    found = shutil.which("python")
+    if found:
+        return found
+    if getattr(sys, "frozen", False) or not sys.executable:
+        return None  # exe로 실행 중이면 sys.executable은 python이 아니다
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "pythonw.exe":
+        console = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.isfile(console):
+            return console
+    return exe
+
+
+def build_command(*args) -> list | None:
+    python = find_python()
+    return [python, SCRIPT_PATH, *args] if python else None
+
+
+def _child_env(extra: dict | None = None) -> dict:
+    env = dict(os.environ)
+    # 한글 출력이 깨지거나 몰아서 늦게 나오지 않게 한다 (naver-draft-automation의 gui.py와 같은 설정)
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONUNBUFFERED"] = "1"
+    if getattr(sys, "frozen", False):
+        # exe의 런타임 훅이 넣은 exe 전용 브라우저 경로는 자식 python에 넘기지 않는다.
+        bundled = os.path.join(os.path.dirname(sys.executable), "ms-playwright")
+        current = env.get("PLAYWRIGHT_BROWSERS_PATH", "")
+        if current and os.path.normcase(os.path.abspath(current)) == os.path.normcase(bundled):
+            env.pop("PLAYWRIGHT_BROWSERS_PATH")
+    if extra:
+        env.update(extra)
+    return env
+
+
+def _terminate(proc) -> None:
+    # naver-draft-automation의 gui.py "실행 중지"와 같은 방식.
+    # python이 끝나면 Playwright가 자기가 띄운 크롬을 닫는다.
+    if proc.poll() is None:
+        try:
+            proc.terminate()
+        except OSError:
+            pass
+
+
+def _load_naver_config() -> dict:
+    cfg = dict(NAVER_DEFAULTS)
+    try:
+        with open(NAVER_CONFIG_PATH, encoding="utf-8") as f:
+            cfg.update(json.load(f))
+    except (OSError, ValueError):
+        pass
+    return cfg
+
+
+def load_publish_delay() -> int:
+    """naver_draft.py의 발행 방식(config.json의 publishDelayMinutes)을 읽는다.
+    -1=임시저장만, 0=즉시 발행, 1 이상=그만큼(분) 뒤 발행. 없거나 읽지 못하면 -1."""
+    try:
+        return int(_load_naver_config().get("publishDelayMinutes", -1))
+    except (TypeError, ValueError):
+        return -1
+
+
+def save_publish_delay(value: int) -> bool:
+    """config.json의 publishDelayMinutes만 바꿔 저장한다. 다른 설정은 그대로 둔다.
+    naver-draft-automation의 gui.py(시작하기.bat)도 같은 값을 쓰므로 두 화면이 같은 설정을 쓴다."""
+    try:
+        cfg = {}
+        if os.path.exists(NAVER_CONFIG_PATH):
+            with open(NAVER_CONFIG_PATH, encoding="utf-8") as f:
+                cfg = json.load(f)
+        cfg["publishDelayMinutes"] = int(value)
+        tmp = NAVER_CONFIG_PATH + ".newsbot.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, NAVER_CONFIG_PATH)
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def list_today_folders(token: str = "") -> list:
+    """깃허브 글 폴더 중 오늘(한국 시간) 날짜 폴더 이름을 오래된 것부터 돌려준다.
+    날짜는 naver_draft.py와 같이 폴더 이름 앞의 YYYYMMDD_HHMMSS로 판단한다. 실패하면 예외."""
+    cfg = _load_naver_config()
+    prefix = str(cfg.get("postsDir", "posts")).rstrip("/") + "/"
+    url = f"https://api.github.com/repos/{cfg['repo']}/git/trees/{cfg.get('branch', 'main')}?recursive=1"
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "news-bot"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    resp = requests.get(url, headers=headers, timeout=30)
+    resp.raise_for_status()
+    today = datetime.now(KST).strftime("%Y%m%d")
+    names = []
+    for item in resp.json().get("tree", []):
+        path = item.get("path", "")
+        if item.get("type") != "tree" or not path.startswith(prefix):
+            continue
+        name = path[len(prefix):]
+        if "/" not in name and re.match(r"^\d{8}_\d{6}_", name) and name.startswith(today):
+            names.append(name)
+    return sorted(names)  # 이름 앞이 날짜_시각이므로 이름순 = 오래된 순
+
+
+def _title_from_folder(name: str) -> str:
+    name = re.sub(r"^\d{8}_\d{6}_", "", name)
+    name = re.sub(r"_\d{8}_\d{6}$", "", name)
+    return name.replace("_", " ").strip()
+
+
+def _remove_lock_left_by(pid: int) -> None:
+    """중지로 끝낸 naver_draft.py는 잠금 파일을 지우지 못한다. 그대로 두면 naver_draft.py가
+    30분 동안 '이미 실행 중'으로 보고 바로 끝나므로, 우리가 띄운 프로세스의 잠금 파일일 때만 지운다."""
+    try:
+        with open(LOCK_PATH, encoding="utf-8") as f:
+            owner = f.read().strip()
+        if owner == str(pid):
+            os.remove(LOCK_PATH)
+    except OSError:
+        pass
+
+
+class NaverDraftRunner:
+    """naver_draft.py 실행기. log는 아무 스레드에서나 불러도 되는 함수여야 한다."""
+
+    def __init__(self, log=print, get_github_token=None):
+        self.log = log
+        # 깃허브 글 목록을 읽을 때 쓸 토큰을 돌려주는 함수 (없거나 빈 값이면 토큰 없이 읽는다)
+        self.get_github_token = get_github_token
+        self._lock = threading.Lock()
+        self._running = False
+        self._job = None              # 지금 하는 일: JOB_DRAFT / JOB_LOGIN / None
+        self._pending = False         # 실행 중에 들어온 글 넣기 요청 → 끝난 뒤 한 번 더
+        self._pending_limit = None    # 그 재실행 때 쓸 글 수 (None이면 제한 없음)
+        self._stop_requested = False
+        self._proc = None
+        self.started_at = ""          # 지금(또는 마지막) 작업을 시작한 시각 "HH:MM:SS"
+        # 마지막 글 넣기 결과: {"code": 종료 코드(실행 못 했으면 None), "finished_at": "HH:MM:SS", "stopped": bool}
+        self.last_result = None
+        # 마지막 로그인 결과 (모양은 last_result와 같다)
+        self.last_login_result = None
+
+    def is_running(self) -> bool:
+        return self._running
+
+    def current_job(self):
+        return self._job if self._running else None
+
+    def has_pending(self) -> bool:
+        return self._pending
+
+    def request_run(self, reason: str, limit: int | None = None) -> None:
+        """글 넣기(naver_draft.py)를 요청한다. 이미 무언가 실행 중이면 끝난 뒤 한 번 더 실행한다.
+        limit을 주면 오늘 깃허브 글 중 네이버에 안 쓴 글을 가장 최근 것부터 limit개만 쓴다
+        (더 오래된 안 쓴 글은 naver_draft.py의 처리 기록에 '건너뜀'으로 적어 쓰지 않게 한다).
+        스케줄러 스레드에서 불러도 되고, 예외를 밖으로 내보내지 않는다."""
+        with self._lock:
+            if self._running:
+                if not self._pending:
+                    if self._job == JOB_LOGIN:
+                        self._log(f"네이버 로그인이 끝나면 실행합니다. ({reason})")
+                    else:
+                        self._log(f"이미 실행 중이라, 끝나면 한 번 더 실행합니다. ({reason})")
+                    self._pending_limit = limit
+                elif limit is None or self._pending_limit is None:
+                    self._pending_limit = None
+                else:
+                    self._pending_limit = max(self._pending_limit, limit)
+                self._pending = True
+                return
+            self._start_locked(JOB_DRAFT, (reason, limit))
+
+    def request_login(self, user_id: str, password: str, save_credentials: bool) -> bool:
+        """`naver_draft.py --login`을 실행한다. 다른 작업이 실행 중이면 하지 않고 False.
+        아이디/비밀번호는 표준입력으로만 넘기고 로그에 남기지 않는다."""
+        payload = json.dumps(
+            {"user_id": user_id, "password": password, "save_credentials": bool(save_credentials)},
+            ensure_ascii=False,
+        ) + "\n"
+        with self._lock:
+            if self._running:
+                return False
+            return self._start_locked(JOB_LOGIN, payload)
+
+    def send_login_done(self) -> bool:
+        """직접 로그인(또는 보안 확인)을 마쳤다고 naver_draft.py --login에 알린다 (엔터 입력)."""
+        with self._lock:
+            proc = self._proc if self._job == JOB_LOGIN else None
+        if proc is None or proc.stdin is None or proc.poll() is not None:
+            return False
+        try:
+            proc.stdin.write("\n")
+            proc.stdin.flush()
+        except (OSError, ValueError):
+            return False
+        self._log("로그인 완료를 전달했습니다. 잠시 기다려 주세요...")
+        return True
+
+    def stop(self, job: str | None = None) -> bool:
+        """실행 중인 작업을 끝내고 예약된 재실행도 취소한다.
+        job을 주면 그 작업일 때만 끝낸다 (예약된 재실행은 어느 경우든 취소).
+        끝낸 작업이 없으면 False."""
+        with self._lock:
+            self._pending = False
+            if not self._running or (job is not None and self._job != job):
+                return False
+            self._stop_requested = True
+            proc = self._proc
+            stopping_login = self._job == JOB_LOGIN
+        self._log("네이버 로그인을 중지합니다." if stopping_login else "중지합니다.")
+        if proc is not None:
+            _terminate(proc)
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                _remove_lock_left_by(proc.pid)
+        return True
+
+    # ---------------------------------------------------------- 내부
+    def _log(self, message: str) -> None:
+        self.log(f"{LOG_PREFIX} {message}")
+
+    def _start_locked(self, job: str, arg) -> bool:
+        """self._lock을 잡은 상태에서 부른다."""
+        self._running = True
+        self._job = job
+        self._pending = False
+        self._stop_requested = False
+        try:
+            threading.Thread(target=self._worker, args=(job, arg), daemon=True).start()
+        except RuntimeError as e:
+            self._running = False
+            self._job = None
+            self._log(f"실행하지 못했습니다: {e}")
+            return False
+        return True
+
+    def _worker(self, job: str, arg) -> None:
+        while True:
+            try:
+                if job == JOB_LOGIN:
+                    self._run_login(arg)
+                else:
+                    self._run_draft(*arg)
+            except Exception as e:  # 실행기 오류가 프로그램 전체를 멈추지 않게
+                self._log(f"실행 중 오류가 났습니다: {e}")
+                self._set_result(job, None)
+            arg = None  # 로그인 정보는 더 들고 있지 않는다
+            with self._lock:
+                if self._pending:
+                    self._pending = False
+                    self._stop_requested = False
+                    job = JOB_DRAFT
+                    self._job = JOB_DRAFT
+                    arg = ("실행 중에 추가로 들어온 요청", self._pending_limit)
+                    self._pending_limit = None
+                    continue
+                self._running = False
+                self._job = None
+                return
+
+    def _run_draft(self, reason: str, limit: int | None = None) -> None:
+        if limit is not None and not self._keep_only_newest(limit, reason):
+            self.last_result = {"code": None, "finished_at": time.strftime("%H:%M:%S"), "stopped": False}
+            return
+        self._run_process(
+            JOB_DRAFT,
+            build_command(),
+            title=f"naver_draft.py 실행 시작 ({reason})",
+        )
+
+    def _keep_only_newest(self, limit: int, reason: str) -> bool:
+        """오늘 깃허브 글 중 네이버에 안 쓴 글을 가장 최근 limit개만 남기고, 더 오래된 안 쓴 글은
+        naver_draft.py의 처리 기록(state.json)에 '건너뜀'으로 적는다. naver_draft.py는 처리 기록에 있는
+        글을 건너뛰므로, naver_draft.py를 고치지 않고도 최근 글만 쓰게 된다.
+        반환: naver_draft.py를 실행할지 여부."""
+        if not script_exists():
+            return True  # 실행 단계에서 '실행 파일 없음'을 알린다
+        limit = max(1, int(limit))
+        try:
+            if os.path.exists(LOCK_PATH) and time.time() - os.path.getmtime(LOCK_PATH) < 30 * 60:
+                # 다른 곳(시작하기.bat 등)에서 naver_draft.py가 돌고 있다. 처리 기록을 건드리지 않는다.
+                self._log("다른 곳에서 naver_draft.py가 실행 중이라 이번에는 쓰지 않습니다.")
+                return False
+        except OSError:
+            pass
+        try:
+            token = self.get_github_token() if self.get_github_token else ""
+            today_folders = list_today_folders(token or "")
+        except Exception as e:  # noqa: BLE001 — 목록을 못 읽으면 오래된 글까지 다 쓸 수 있으므로 실행하지 않는다
+            self._log(f"깃허브 글 목록을 읽지 못해 이번에는 네이버에 쓰지 않습니다: {e}")
+            return False
+
+        try:
+            with open(STATE_PATH, encoding="utf-8") as f:
+                state = json.load(f)
+            if not isinstance(state, dict):
+                raise ValueError("형식이 다릅니다")
+        except FileNotFoundError:
+            state = {}
+        except (OSError, ValueError) as e:
+            self._log(f"처리 기록(state.json)을 읽지 못해 이번에는 네이버에 쓰지 않습니다: {e}")
+            return False
+        processed = state.setdefault("processed", {})
+        state.setdefault("test", [])
+
+        unwritten = [name for name in today_folders if name not in processed]
+        if not unwritten:
+            self._log(f"오늘 깃허브 글 {len(today_folders)}개 중 네이버에 안 쓴 글이 없어 실행하지 않습니다. ({reason})")
+            return False
+        keep = unwritten[-limit:]
+        older = unwritten[:-limit]
+        self._log(f"오늘 깃허브 글 {len(today_folders)}개 중 네이버에 안 쓴 글 {len(unwritten)}개 → "
+                  f"가장 최근 {len(keep)}개만 씁니다: {[_title_from_folder(n) for n in keep]}")
+        if older:
+            now = datetime.now(KST).isoformat(timespec="seconds")
+            for name in older:
+                processed[name] = {
+                    "title": _title_from_folder(name),
+                    "status": SKIP_STATUS,
+                    "checked_at": now,
+                }
+            tmp = STATE_PATH + ".newsbot.tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(state, f, ensure_ascii=False, indent=2)
+                os.replace(tmp, STATE_PATH)
+            except OSError as e:
+                self._log(f"처리 기록(state.json)에 쓰지 못해 이번에는 네이버에 쓰지 않습니다: {e}")
+                return False
+            self._log(f"더 오래된 안 쓴 글 {len(older)}개는 쓰지 않습니다 (처리 기록에 '건너뜀'으로 남김): "
+                      f"{[_title_from_folder(n) for n in older]}")
+        return True
+
+    def _run_login(self, payload: str) -> None:
+        self._run_process(
+            JOB_LOGIN,
+            build_command("--login"),
+            title="네이버 로그인 시작 (naver_draft.py --login)",
+            stdin_text=payload,
+            extra_env={"NAVER_CREDENTIALS_VIA_STDIN": "1"},
+        )
+
+    def _run_process(self, job, cmd, title, stdin_text=None, extra_env=None) -> None:
+        if not script_exists():
+            self._log(f"실행 파일이 없어 실행하지 않습니다: {SCRIPT_PATH}")
+            self._set_result(job, None)
+            return
+        if cmd is None:
+            self._log("python을 찾지 못해 실행하지 않습니다. Python 설치와 PATH 등록을 확인하세요.")
+            self._set_result(job, None)
+            return
+
+        self.started_at = time.strftime("%H:%M:%S")
+        self._log(f"===== {title} =====")
+        self._log(f"명령: {subprocess.list2cmdline(cmd)}")
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=NAVER_DIR,
+                stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                env=_child_env(extra_env),
+                creationflags=CREATE_NO_WINDOW,
+            )
+        except OSError as e:
+            self._log(f"실행하지 못했습니다: {e}")
+            self._set_result(job, None)
+            return
+
+        with self._lock:
+            self._proc = proc
+            stop_now = self._stop_requested
+        if stop_now:  # 프로세스를 띄우는 사이에 중지를 눌렀다
+            _terminate(proc)
+
+        if stdin_text is not None:
+            # 표준입력은 닫지 않는다: 나중에 "로그인 완료"(엔터)를 보내야 한다.
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.flush()
+            except (OSError, ValueError):
+                self._log("로그인 정보 전달에 실패했습니다.")  # 내용은 남기지 않는다
+            stdin_text = None
+            self._stream_with_prompts(proc)
+        else:
+            for line in proc.stdout:
+                self._log(line.rstrip("\r\n"))
+        code = proc.wait()
+
+        with self._lock:
+            self._proc = None
+            stopped = self._stop_requested
+        if proc.stdin is not None:
+            try:
+                proc.stdin.close()
+            except (OSError, ValueError):
+                pass
+        if stopped and job == JOB_DRAFT:
+            _remove_lock_left_by(proc.pid)
+        self._set_result(job, code, stopped)
+
+    def _stream_with_prompts(self, proc) -> None:
+        """로그인 모드 출력 읽기. "로그인 완료 후 엔터: " 같은 입력 안내는 줄바꿈 없이 나오므로,
+        한 글자씩 읽어 안내가 나오면 바로 보여 준다."""
+        buf = ""
+        while True:
+            ch = proc.stdout.read(1)
+            if not ch:
+                break
+            if ch == "\n":
+                self._log(buf.rstrip("\r"))
+                buf = ""
+                continue
+            buf += ch
+            if buf.endswith("엔터: "):
+                self._log(f"{buf.strip()}  ← 크롬에서 로그인을 마친 뒤 [로그인 완료]를 누르세요.")
+                buf = ""
+        if buf.strip():
+            self._log(buf.rstrip("\r"))
+
+    def _set_result(self, job, code, stopped: bool = False) -> None:
+        result = {
+            "code": code,
+            "finished_at": time.strftime("%H:%M:%S"),
+            "stopped": stopped,
+        }
+        if job == JOB_LOGIN:
+            self.last_login_result = result
+            name = "네이버 로그인"
+        else:
+            self.last_result = result
+            name = "naver_draft.py"
+        if code is None:
+            return  # 실행하지 못한 이유는 이미 로그에 남겼다
+        if stopped:
+            self._log(f"===== {name} 중지됨 (종료 코드 {code}) =====")
+        elif code == 0:
+            self._log(f"===== {name} 끝 (종료 코드 0, 정상 종료) =====")
+        else:
+            self._log(f"===== {name} 끝 (종료 코드 {code}, 실패: 위 출력에서 원인을 확인하세요) =====")

@@ -36,6 +36,8 @@ MODEL_MAPPING = {
     "Gemini 2.5 Flash": "gemini-2.5-flash",
     "Gemini 2.5 Flash Lite": "gemini-2.5-flash-lite",
     "Gemini 3.1 Flash Lite": "gemini-3.1-flash-lite",
+    "Gemini 3.5 Flash Lite": "gemini-3.5-flash-lite",
+    "Gemini 3.8 Flash": "gemini-3.8-flash",
 }
 
 STYLE_GUIDE = {
@@ -167,8 +169,8 @@ GEO_EXPOSURE_GUIDE = """
 - 클릭 유도형 낚시보다 사실·주제 명확성 우선.
 
 [첫 문단 — AI 요약 블록]
-- "## 핵심 요약" 없이도 첫 3~4문장이 독립 요약으로 작동하게 작성.
-- 또는 본문 최상단에 "## 핵심 요약" 섹션을 두고 3~5개 불릿으로 팩트 나열:
+- 첫 3~4문장이 소제목 없이도 독립 요약으로 작동하게 작성.
+- 요약 소제목("## 핵심 요약")은 본문 맨 끝에만 두고, 3~5개 불릿으로 팩트 나열:
   · "○○은 2026년 ○월 ○일 ~했다."
   · "주요 원인은 A, B, C이다."
   · "○○ 기관/언론은 ~라고 보도했다."
@@ -181,7 +183,7 @@ GEO_EXPOSURE_GUIDE = """
   · "## ○○이/가 미치는 영향"
   · "## 전문가·언론은 어떻게 보나"
   · "## 자주 묻는 질문"
-  · "## 한 줄 요약"
+  · "## 핵심 요약"
 - FAQ 2~3개: 반드시 "Q. ... / A. ..." 형식으로 명시 (AI 추출 최적).
 - 비교·인과 관계는 "~ 때문에 ~했다", "A는 B보다 ~하다"처럼 명확한 논리 연결.
 
@@ -229,6 +231,36 @@ EXPOSURE_STRATEGY_BODY_RULE = {
     "홈판": "위 [첫 문단]·[본문 구조]·[후킹 문구] 가이드를 반드시 준수. 소제목(##) 4~6개 포함.",
     "GEO": "위 [첫 문단]·[본문 구조]·[FAQ Q/A 형식] 가이드를 반드시 준수. 소제목(##) 4~6개 포함.",
 }
+
+# 모든 노출전략 공통: 본문 끝의 요약 소제목 바로 위에 넣는 1인칭 경험·생각 문단
+# (네이버는 글쓴이의 경험이 담긴 글을 더 노출한다). AI는 문단을 따로 돌려주고,
+# 프로그램(_insert_experience)이 요약 소제목 바로 위에 넣는다.
+EXPERIENCE_MIN_LINES = 7
+EXPERIENCE_MAX_LINES = 13
+EXPERIENCE_DEFAULT_HEADING = "직접 겪어보며 느낀 점"
+
+EXPERIENCE_GUIDE = f"""
+[경험·생각 문단 — experience_heading, experience_lines (모든 노출전략 공통, 필수)]
+네이버는 글쓴이의 실제 경험과 생각이 담긴 글을 더 많이 노출합니다.
+이 블로그를 운영하는 '나'가 위 본문을 읽고 느낀 점, 생각한 점, 비슷한 일을 겪었던 경험과
+비교한 소감을 1인칭으로 씁니다. 이 문단은 본문 끝의 요약 소제목 바로 위에 들어갑니다.
+- experience_lines: {EXPERIENCE_MIN_LINES}~{EXPERIENCE_MAX_LINES}줄. 배열 원소 하나가 한 줄이며, 한 줄은 1~2문장(40~90자).
+- 본문 내용에 딱 맞게: 본문의 구체적인 사실(수치·정책·사건·인물) 2개 이상을 짚으면서 내 생활·경험과 비교합니다.
+- 흐름: 이 소식을 처음 봤을 때 든 생각 → 내가 겪었던 비슷한 일이나 주변(가족·지인·동료) 사례와 비교
+  → 그래서 느낀 점·달라진 생각 → 앞으로 나는 이렇게 해 보려 한다 / 독자에게 건네는 한마디.
+- 경험은 평범한 생활인 시점의 일상적인 일로 씁니다 (예: 장보기, 은행 상담, 적금 가입, 출퇴근, 가족과 나눈 대화).
+  기자·전문가·업계 관계자인 척하거나, 특정 기관·회사의 내부 경험을 지어내지 않습니다.
+- 본문의 사실과 어긋나는 새로운 수치·사실을 만들지 않습니다. 내 경험 속 금액·기간은 "제 경우엔 대략" 정도로만 씁니다.
+- 말투: "~했어요", "~더라고요", "~싶어요" 같은 자연스러운 블로그 구어체. 문체 설정이 정보성·전문성이거나
+  노출전략이 GEO여도 이 문단만은 1인칭 구어체로 씁니다.
+- "결론적으로", "이처럼", "~하는 것이 중요합니다" 같은 AI 티 나는 상투어를 반복하지 않습니다.
+- experience_heading: 이 문단의 소제목 (## 없이 8~20자). 예: "직접 겪어보니 이렇더라고요", "솔직히 제 생각은요"
+- body_markdown에는 이 문단을 넣지 않습니다. 대신 body_markdown의 마지막 소제목은 반드시 요약 소제목
+  (홈판: "## 핵심만 요약", SEO: "## 핵심 정리", GEO: "## 핵심 요약")이어야 합니다.
+"""
+
+# 본문 끝의 요약 소제목을 찾을 때 쓰는 낱말
+SUMMARY_HEADING_WORDS = ("요약", "정리")
 
 # 하위 호환
 NAVER_HOMEPAN_GUIDE = HOMEPAN_EXPOSURE_GUIDE
@@ -326,12 +358,16 @@ def _build_prompt(article: dict, blog_style: str, image_style: str,
 {IMAGE_PROMPT_GUIDE}
    - 선택된 이미지 스타일: {img_style_desc}
    - image_prompt 마지막에 반드시 포함: "Absolutely no text, no letters, no numbers, no captions, no watermarks, no logos, no signs with writing anywhere in the image."
+6. 경험·생각 문단: 아래 가이드를 반드시 준수.
+{EXPERIENCE_GUIDE}
 
 [출력 형식]
 다른 설명 없이 아래 JSON 형식으로만 응답하세요.
 {{
   "title": "새 제목",
-  "body_markdown": "마크다운 형식의 본문",
+  "body_markdown": "마크다운 형식의 본문 (마지막 소제목은 요약 소제목)",
+  "experience_heading": "경험·생각 문단 소제목",
+  "experience_lines": ["1인칭 경험·생각 1줄", "... 총 {EXPERIENCE_MIN_LINES}~{EXPERIENCE_MAX_LINES}줄"],
   "hashtags": ["#태그1", "#태그2", "... 총 30개"],
   "image_prompt": "이미지 생성용 영어 프롬프트"
 }}
@@ -367,7 +403,7 @@ def _call_anthropic(prompt: str, api_key: str, model: str, log=print) -> dict:
     }
     payload = {
         "model": model,
-        "max_tokens": 4000,
+        "max_tokens": 6000,  # 경험·생각 문단(최대 13줄)이 늘어난 만큼 여유
         "messages": [{"role": "user", "content": prompt}],
     }
     resp = requests.post(ANTHROPIC_API_URL, headers=headers, json=payload, timeout=60)
@@ -377,9 +413,35 @@ def _call_anthropic(prompt: str, api_key: str, model: str, log=print) -> dict:
     return _extract_json("\n".join(text_parts))
 
 
-def _call_gemini(prompt: str, api_key: str, model_name: str, log=print) -> dict:
+# 서버 과부하·일시 장애로 보고 재시도/다른 모델 전환을 시도할 HTTP 상태 코드
+GEMINI_RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+# 선택한 모델이 과부하일 때 차례로 시도할 대체 모델
+# (gemini-2.5 계열은 신규 사용자에게 제공 중단되어 404가 나므로 뺐다)
+GEMINI_FALLBACK_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash-lite",
+                          "gemini-3-flash-preview", "gemini-3.1-flash-lite"]
+# 모델이 없거나 이 계정에서 쓸 수 없을 때 → 같은 모델 재시도 없이 다음 모델로
+GEMINI_UNAVAILABLE_MODEL_STATUS = {404}
+# 같은 모델로 다시 시도하기 전 대기 시간(초)
+GEMINI_RETRY_WAITS = [5, 15]
+
+
+class GeminiAPIError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(f"Gemini API 오류 {status}: {message}")
+        self.status = status
+
+
+def _gemini_error_message(resp) -> str:
+    try:
+        return resp.json()["error"]["message"]
+    except Exception:
+        return resp.text[:200]
+
+
+def _call_gemini(prompt: str, api_key: str, model_name: str, log=print,
+                 model_id: str = None) -> dict:
     # 모델명 변환
-    real_model_id = MODEL_MAPPING.get(model_name, "gemini-2.5-flash")
+    real_model_id = model_id or MODEL_MAPPING.get(model_name, "gemini-2.5-flash")
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{real_model_id}:generateContent"
 
     headers = {
@@ -399,8 +461,7 @@ def _call_gemini(prompt: str, api_key: str, model_name: str, log=print) -> dict:
 
     resp = requests.post(url, headers=headers, json=payload, timeout=60)
     if not resp.ok:
-        log(f"[AI작성] Gemini API 오류 ({resp.status_code}): {resp.text[:300]}")
-    resp.raise_for_status()
+        raise GeminiAPIError(resp.status_code, _gemini_error_message(resp))
     data = resp.json()
     
     try:
@@ -423,7 +484,10 @@ def generate_new_article(article: dict, api_key: str, model: str,
         return {}
 
     prompt = _build_prompt(article, blog_style, image_style, exposure_strategy)
-    
+
+    if "Gemini" in model:
+        return _generate_with_gemini(prompt, api_key, model, log, max_retries)
+
     last_err = None
     for attempt in range(1, max_retries + 1):
         try:
@@ -436,20 +500,128 @@ def generate_new_article(article: dict, api_key: str, model: str,
             if not result:
                 raise ValueError("AI 응답에서 유효한 JSON을 추출하지 못했습니다.")
 
-            # 해시태그 개수 보정
-            tags = result.get("hashtags", [])
-            if len(tags) > 30:
-                result["hashtags"] = tags[:30]
-            elif len(tags) < 1:
-                result["hashtags"] = ["#뉴스", "#블로그"] # 기본 태그
-                
-            return result
+            # 해시태그 개수 보정 + 경험·생각 문단 넣기
+            return _finalize_result(result, log)
         except Exception as e:
             last_err = e
             log(f"[AI작성] 시도 {attempt}/{max_retries} 실패: {e}")
             time.sleep(3)
 
     log(f"[AI작성] 최종 실패: {last_err}")
+    return {}
+
+
+def _fix_hashtags(result: dict) -> dict:
+    tags = result.get("hashtags", [])
+    if len(tags) > 30:
+        result["hashtags"] = tags[:30]
+    elif len(tags) < 1:
+        result["hashtags"] = ["#뉴스", "#블로그"]
+    return result
+
+
+def _clean_experience_lines(raw) -> list:
+    """AI가 준 경험 문단을 한 줄씩 정리한다. 문자열로 왔으면 줄바꿈으로 나눈다."""
+    if isinstance(raw, str):
+        raw = raw.split("\n")
+    if not isinstance(raw, list):
+        return []
+    lines = []
+    for item in raw:
+        text = str(item).strip()
+        # 줄 앞에 붙은 목록 기호·번호·소제목 표시는 떼고 일반 문단으로 쓴다.
+        text = re.sub(r"^(#+\s*|[-*•·]\s+|\d+[.)]\s+)", "", text).strip()
+        if text:
+            lines.append(text)
+    return lines
+
+
+def _insert_experience(result: dict, log=print) -> dict:
+    """경험·생각 문단을 본문 끝의 요약 소제목 바로 위에 넣는다.
+    요약 소제목을 못 찾으면 본문 맨 끝에 붙인다."""
+    lines = _clean_experience_lines(result.pop("experience_lines", None))
+    heading = str(result.pop("experience_heading", "") or "").strip().lstrip("#").strip()
+    if not lines:
+        log("[AI작성] 경험·생각 문단을 받지 못해 넣지 않았습니다.")
+        return result
+    if len(lines) > EXPERIENCE_MAX_LINES:
+        lines = lines[:EXPERIENCE_MAX_LINES]
+    elif len(lines) < EXPERIENCE_MIN_LINES:
+        log(f"[AI작성] 경험·생각 문단이 {len(lines)}줄로 짧습니다 "
+            f"(목표 {EXPERIENCE_MIN_LINES}~{EXPERIENCE_MAX_LINES}줄). 받은 만큼 넣습니다.")
+    heading = heading or EXPERIENCE_DEFAULT_HEADING
+    block = [f"## {heading}", ""]
+    for line in lines:
+        block += [line, ""]
+
+    body_lines = str(result.get("body_markdown", "") or "").rstrip().split("\n")
+    heading_idx = [i for i, l in enumerate(body_lines) if l.strip().startswith("## ")]
+    summary_idx = [i for i in heading_idx
+                   if any(w in body_lines[i] for w in SUMMARY_HEADING_WORDS)]
+    if summary_idx:
+        at = summary_idx[-1]
+        where = f"'{body_lines[at].strip()[3:].strip()}' 바로 위"
+        body_lines[at:at] = block
+    else:
+        where = "본문 맨 끝 (요약 소제목을 찾지 못함)"
+        body_lines += [""] + block
+    result["body_markdown"] = "\n".join(body_lines).rstrip() + "\n"
+    log(f"[AI작성] 경험·생각 문단 {len(lines)}줄을 {where}에 넣었습니다.")
+    return result
+
+
+def _finalize_result(result: dict, log=print) -> dict:
+    """AI 응답을 저장·HTML 변환 전에 다듬는다."""
+    _fix_hashtags(result)
+    _insert_experience(result, log)
+    return result
+
+
+def _generate_with_gemini(prompt: str, api_key: str, model: str, log=print,
+                          max_retries: int = 2) -> dict:
+    """
+    선택한 Gemini 모델로 생성한다. 서버 과부하(503 등)면 간격을 늘려 다시 시도하고,
+    그래도 안 되면 다른 Gemini 모델로 바꿔 시도한다.
+    """
+    primary = MODEL_MAPPING.get(model, "gemini-2.5-flash")
+    model_ids = [primary] + [m for m in GEMINI_FALLBACK_MODELS if m != primary]
+
+    last_err = None
+    for idx, model_id in enumerate(model_ids):
+        if idx > 0:
+            log(f"[AI작성] {model_ids[idx - 1]} 모델을 쓸 수 없어 {model_id} 모델로 바꿔 시도합니다.")
+        tries = max(1, max_retries) if idx == 0 else 1
+        for attempt in range(1, tries + 1):
+            try:
+                result = _call_gemini(prompt, api_key, model, log, model_id=model_id)
+                if not result:
+                    raise ValueError("AI 응답에서 유효한 JSON을 추출하지 못했습니다.")
+                if idx > 0:
+                    log(f"[AI작성] 대체 모델 {model_id}로 생성했습니다.")
+                return _finalize_result(result, log)
+            except GeminiAPIError as e:
+                last_err = e
+                if e.status in GEMINI_UNAVAILABLE_MODEL_STATUS:
+                    # 모델이 없어졌거나 이 계정에 제공되지 않음 → 다음 모델로
+                    log(f"[AI작성] {model_id} 모델은 사용할 수 없습니다 ({e.status}).")
+                    break
+                if e.status not in GEMINI_RETRYABLE_STATUS:
+                    # 키 오류·잘못된 요청 등은 다시 시도해도 같다
+                    log(f"[AI작성] {model_id} 실패: {e}")
+                    log(f"[AI작성] 최종 실패: {last_err}")
+                    return {}
+                log(f"[AI작성] {model_id} 시도 {attempt}/{tries} 실패 "
+                    f"(서버 혼잡 {e.status}).")
+            except Exception as e:
+                last_err = e
+                log(f"[AI작성] {model_id} 시도 {attempt}/{tries} 실패: {e}")
+            if attempt < tries:
+                wait = GEMINI_RETRY_WAITS[min(attempt - 1, len(GEMINI_RETRY_WAITS) - 1)]
+                log(f"[AI작성] {wait}초 후 다시 시도합니다.")
+                time.sleep(wait)
+        time.sleep(3)
+
+    log(f"[AI작성] 최종 실패 (시도한 모든 Gemini 모델 사용 불가): {last_err}")
     return {}
 
 

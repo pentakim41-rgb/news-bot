@@ -222,10 +222,12 @@ class NewsScheduler:
     stop()을 호출하면 안전하게 중단된다(대기 중이면 즉시 깨어나서 종료).
     """
 
-    def __init__(self, get_config_func, log=print, on_github_uploaded=None):
+    def __init__(self, get_config_func, log=print, on_github_uploaded=None, on_cycle_done=None):
         self.get_config_func = get_config_func  # 최신 설정을 매 사이클마다 다시 읽기 위한 콜백
         self.log = log
         self.on_github_uploaded = on_github_uploaded
+        # 사이클이 끝날 때(중지로 끝난 경우 제외) 이번 사이클에 깃허브 업로드에 성공한 글 수로 불린다.
+        self.on_cycle_done = on_cycle_done
         self._stop_event = threading.Event()
         self._thread = None
 
@@ -241,15 +243,28 @@ class NewsScheduler:
     def _run_loop(self):
         while not self._stop_event.is_set():
             config = self.get_config_func()
+            uploaded = []
+
+            def _on_uploaded(html_path, _uploaded=uploaded):
+                _uploaded.append(html_path)
+                if self.on_github_uploaded:
+                    self.on_github_uploaded(html_path)
+
             try:
                 run_one_cycle(
                     config,
                     log=self.log,
                     stop_event=self._stop_event,
-                    on_github_uploaded=self.on_github_uploaded,
+                    on_github_uploaded=_on_uploaded,
                 )
             except Exception as e:
                 self.log(f"[스케줄러] 사이클 실행 중 오류 발생: {e}")
+
+            if self.on_cycle_done and not self._stop_event.is_set():
+                try:
+                    self.on_cycle_done(len(uploaded))
+                except Exception as e:
+                    self.log(f"[스케줄러] 사이클 마무리 작업 중 오류 발생: {e}")
 
             interval_sec = self._interval_seconds(config)
             self.log(f"[스케줄러] 다음 실행까지 {interval_sec // 60}분 대기합니다.")
