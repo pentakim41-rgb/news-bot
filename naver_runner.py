@@ -17,6 +17,8 @@ naver_runner.py
   읽기 때문에, 실행 중에 새로 올라간 글은 다음 실행이 있어야 처리된다.
 """
 
+import base64
+import ctypes
 import json
 import os
 import re
@@ -145,21 +147,115 @@ def load_publish_delay() -> int:
         return -1
 
 
-def save_publish_delay(value: int) -> bool:
-    """config.json의 publishDelayMinutes만 바꿔 저장한다. 다른 설정은 그대로 둔다.
-    naver-draft-automation의 gui.py(시작하기.bat)도 같은 값을 쓰므로 두 화면이 같은 설정을 쓴다."""
+def save_naver_config(updates: dict) -> bool:
+    """naver-draft-automation/config.json에서 updates의 키만 바꿔 저장한다. 다른 설정은 그대로 둔다.
+    naver-draft-automation의 gui.py(시작하기.bat)도 같은 파일을 쓰므로 두 화면이 같은 설정을 쓴다."""
     try:
         cfg = {}
         if os.path.exists(NAVER_CONFIG_PATH):
             with open(NAVER_CONFIG_PATH, encoding="utf-8") as f:
                 cfg = json.load(f)
-        cfg["publishDelayMinutes"] = int(value)
+        if not isinstance(cfg, dict):
+            return False
+        cfg.update(updates)
         tmp = NAVER_CONFIG_PATH + ".newsbot.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(cfg, f, ensure_ascii=False, indent=2)
         os.replace(tmp, NAVER_CONFIG_PATH)
         return True
     except (OSError, ValueError, TypeError):
+        return False
+
+
+def save_publish_delay(value: int) -> bool:
+    """config.json의 publishDelayMinutes만 바꿔 저장한다."""
+    try:
+        return save_naver_config({"publishDelayMinutes": int(value)})
+    except (TypeError, ValueError):
+        return False
+
+
+# 깃허브 아이디(소유자)와 저장소 이름에 쓸 수 있는 글자
+_OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+_REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
+
+
+def is_valid_owner(owner: str) -> bool:
+    return bool(_OWNER_RE.match(owner or ""))
+
+
+def is_valid_repo(repo: str) -> bool:
+    return bool(_REPO_RE.match(repo or "")) and repo not in (".", "..")
+
+
+def load_source_repo() -> tuple[str, str]:
+    """naver_draft.py가 글을 가져오는 깃허브 저장소(config.json의 repo = "아이디/저장소")를 나눠 돌려준다."""
+    full = str(_load_naver_config().get("repo", NAVER_DEFAULTS["repo"])).strip()
+    owner, _, repo = full.partition("/")
+    return owner.strip(), repo.strip()
+
+
+def save_source_repo(owner: str, repo: str) -> bool:
+    """글을 가져올 깃허브 저장소를 config.json의 repo에 "아이디/저장소"로 저장한다."""
+    return save_naver_config({"repo": f"{owner.strip()}/{repo.strip()}"})
+
+
+def _dpapi_protect(data: bytes) -> bytes | None:
+    """Windows DPAPI(CryptProtectData)로 암호화한다. naver_draft.py의 _dpapi_transform과 같은 방식이라
+    naver_draft.py가 그대로 풀 수 있다. 같은 PC의 같은 Windows 계정에서만 풀린다. 못 쓰면 None."""
+    if os.name != "nt":
+        return None
+    try:
+        from ctypes import wintypes
+
+        class DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_byte))]
+
+        crypt32 = ctypes.windll.crypt32
+        kernel32 = ctypes.windll.kernel32
+        func = crypt32.CryptProtectData
+        func.argtypes = [
+            ctypes.POINTER(DATA_BLOB), wintypes.LPCWSTR, ctypes.POINTER(DATA_BLOB),
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(DATA_BLOB),
+        ]
+        func.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+
+        in_buffer = ctypes.create_string_buffer(data, len(data)) if data else ctypes.create_string_buffer(1)
+        in_blob = DATA_BLOB(len(data), ctypes.cast(in_buffer, ctypes.POINTER(ctypes.c_byte)))
+        out_blob = DATA_BLOB()
+        if not func(ctypes.byref(in_blob), None, None, None, None, 0, ctypes.byref(out_blob)):
+            return None
+        try:
+            return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+        finally:
+            kernel32.LocalFree(out_blob.pbData)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def save_credentials(user_id: str, password: str) -> bool:
+    """네이버 아이디와 암호화한 비밀번호를 credentials.json에 저장한다 (naver_draft.py --login과 같은 형식).
+    비밀번호 평문은 저장하지 않는다. 암호화를 못 쓰면 저장하지 않고 False."""
+    user_id = (user_id or "").strip()
+    if not user_id or not password:
+        return False
+    encrypted = _dpapi_protect(password.encode("utf-8"))
+    if encrypted is None:
+        return False
+    data = {
+        "user_id": user_id,
+        "password_dpapi_b64": base64.b64encode(encrypted).decode("ascii"),
+        "save_credentials": True,
+    }
+    try:
+        tmp = CREDENTIALS_PATH + ".newsbot.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CREDENTIALS_PATH)
+        return True
+    except OSError:
         return False
 
 
@@ -349,10 +445,18 @@ class NaverDraftRunner:
         if limit is not None and not self._keep_only_newest(limit, reason):
             self.last_result = {"code": None, "finished_at": time.strftime("%H:%M:%S"), "stopped": False}
             return
+        # 깃허브 글을 읽을 때 같은 토큰을 쓰게 한다 (비공개 저장소도 읽고, 조회 횟수 제한도 넉넉해진다).
+        # 토큰은 명령줄이 아니라 환경변수로만 넘기고 로그에 남기지 않는다.
+        token = ""
+        try:
+            token = (self.get_github_token() if self.get_github_token else "") or ""
+        except Exception:  # noqa: BLE001
+            token = ""
         self._run_process(
             JOB_DRAFT,
             build_command(),
             title=f"naver_draft.py 실행 시작 ({reason})",
+            extra_env={"NAVER_GITHUB_TOKEN": token.strip()} if token.strip() else None,
         )
 
     def _keep_only_newest(self, limit: int, reason: str) -> bool:

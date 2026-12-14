@@ -10,10 +10,12 @@ gui.py
 import json
 import os
 import queue
+import time
 import webbrowser
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox, filedialog
 
+import auto_shutdown
 import config_manager
 import html_builder
 import message_board
@@ -68,6 +70,13 @@ EXPOSURE_STRATEGIES = [
     ("홈판", "홈피드 노출 — 후킹·체류·완독률·클릭 유도 최적화"),
     ("GEO", "AI 인용 — ChatGPT·Perplexity 등 생성형 AI 인용 최적화"),
 ]
+
+# 네이버작업 탭 '저장소 확인 간격'(분). 0은 사용 안 함.
+NAVER_CHECK_MINUTES = [10, 20, 30, 40, 50, 60]
+NAVER_CHECK_OFF = "사용 안 함"
+
+# 설정 탭 '컴퓨터 자동종료'에서 고를 수 있는 최대 시간
+AUTO_SHUTDOWN_MAX_HOURS = 72
 
 # 네이버작업 탭 '예약저장'에서 고를 수 있는 시간(분). 네이버 예약 시각은 10분 단위다.
 NAVER_RESERVE_MINUTES = [10, 20, 30]
@@ -124,6 +133,7 @@ class MainApp(tk.Tk):
 
         self.after(200, self._poll_log_queue)
         self.after(500, self._poll_naver_status)
+        self.after(0, self._poll_shutdown_status)
 
         # 창을 닫을 때 현재 크기를 저장
         self.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -315,7 +325,7 @@ class MainApp(tk.Tk):
         img_style_box = ttk.LabelFrame(scroll_frame, text="④ 썸네일 이미지 스타일", padding=10)
         img_style_box.pack(fill="x", pady=6)
         self.image_style_var = tk.StringVar()
-        for style in ["실사", "차비", "영화", "스틱맨", "동양로맨스 2D", "텍스트 썸네일"]:
+        for style in ["실사", "차비", "영화", "스틱맨", "동양로맨스 2D", "텍스트 썸네일", "이미지 없음"]:
             ttk.Radiobutton(img_style_box, text=style, value=style, variable=self.image_style_var).pack(anchor="w")
 
         # --- 뉴스 카테고리 ---
@@ -401,6 +411,36 @@ class MainApp(tk.Tk):
         self.max_articles_entry = ttk.Entry(row3, width=8)
         self.max_articles_entry.pack(side="left", padx=8)
 
+        # --- 컴퓨터 자동종료 ---
+        shutdown_box = ttk.LabelFrame(scroll_frame, text="⑦ 컴퓨터 자동종료", padding=10)
+        shutdown_box.pack(fill="x", pady=6)
+        time_row = ttk.Frame(shutdown_box)
+        time_row.pack(fill="x")
+        ttk.Label(time_row, text="남은 시간").pack(side="left")
+        self.shutdown_hours_spin = ttk.Spinbox(time_row, from_=0, to=AUTO_SHUTDOWN_MAX_HOURS, width=4)
+        self.shutdown_hours_spin.pack(side="left", padx=(8, 2))
+        ttk.Label(time_row, text="시간").pack(side="left")
+        self.shutdown_minutes_spin = ttk.Spinbox(time_row, from_=0, to=59, width=4)
+        self.shutdown_minutes_spin.pack(side="left", padx=(8, 2))
+        ttk.Label(time_row, text="분 뒤 종료").pack(side="left")
+        shutdown_btn_row = ttk.Frame(shutdown_box)
+        shutdown_btn_row.pack(fill="x", pady=(8, 0))
+        ttk.Button(shutdown_btn_row, text="자동종료 예약",
+                   command=self._on_shutdown_schedule_clicked).pack(
+            side="left", fill="x", expand=True, padx=(0, 4))
+        self.shutdown_cancel_button = ttk.Button(
+            shutdown_btn_row, text="예약 취소", command=self._on_shutdown_cancel_clicked)
+        self.shutdown_cancel_button.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.shutdown_status_label = ttk.Label(shutdown_box, text="", justify="left")
+        self.shutdown_status_label.pack(anchor="w", pady=(6, 0))
+        ttk.Label(
+            shutdown_box,
+            text="정한 시간이 지나면 컴퓨터를 끕니다. 프로그램을 닫아도 예약은\n"
+                 "유지되고, 꺼질 때 열린 프로그램은 저장하지 않고 닫힙니다.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(4, 0))
+
         # --- 버튼 영의 ---
         btn_box = ttk.Frame(scroll_frame, padding=(0, 12))
         btn_box.pack(fill="x")
@@ -416,6 +456,92 @@ class MainApp(tk.Tk):
 
         self.status_label = ttk.Label(scroll_frame, text="상태: 대기 중", foreground="#0a6")
         self.status_label.pack(anchor="w", pady=(4, 0))
+
+    # ---------------------------------------------------------- 컴퓨터 자동종료
+    def _read_shutdown_time(self):
+        """화면의 남은 시간(시간, 분)을 읽는다. 잘못된 값이면 None."""
+        try:
+            hours = int(self.shutdown_hours_spin.get().strip() or 0)
+            minutes = int(self.shutdown_minutes_spin.get().strip() or 0)
+        except ValueError:
+            return None
+        if not (0 <= hours <= AUTO_SHUTDOWN_MAX_HOURS and 0 <= minutes <= 59):
+            return None
+        return hours, minutes
+
+    def _on_shutdown_schedule_clicked(self):
+        picked = self._read_shutdown_time()
+        if picked is None:
+            messagebox.showwarning(
+                "입력 오류", f"시간은 0~{AUTO_SHUTDOWN_MAX_HOURS}, 분은 0~59 사이 숫자로 입력해주세요.")
+            return
+        hours, minutes = picked
+        seconds = hours * 3600 + minutes * 60
+        if seconds <= 0:
+            messagebox.showwarning("확인", "남은 시간을 1분 이상으로 정해주세요.")
+            return
+        deadline = time.time() + seconds
+        if not messagebox.askyesno(
+                "컴퓨터 자동종료",
+                f"{hours}시간 {minutes}분 뒤({time.strftime('%m월 %d일 %H:%M', time.localtime(deadline))})에\n"
+                "컴퓨터를 끕니다. 그때 열린 프로그램은 저장하지 않고 닫힙니다.\n예약할까요?"):
+            return
+        ok, reason = auto_shutdown.schedule(seconds)
+        if not ok:
+            messagebox.showerror("예약 실패", f"자동종료를 예약하지 못했습니다.\n{reason}")
+            return
+        cfg = config_manager.load_config()
+        cfg["auto_shutdown_hours"] = hours
+        cfg["auto_shutdown_minutes"] = minutes
+        cfg["auto_shutdown_at"] = int(deadline)
+        config_manager.save_config(cfg)
+        self.config_data = config_manager.load_config()
+        self._append_log(f"[자동종료] {hours}시간 {minutes}분 뒤 "
+                         f"{time.strftime('%H:%M', time.localtime(deadline))}에 컴퓨터를 끄도록 예약했습니다.")
+        self._refresh_shutdown_status()
+
+    def _on_shutdown_cancel_clicked(self):
+        ok, reason = auto_shutdown.cancel()
+        if not ok:
+            messagebox.showerror("취소 실패", f"자동종료 예약을 취소하지 못했습니다.\n{reason}")
+            return
+        self._clear_shutdown_deadline()
+        self._append_log("[자동종료] 예약을 취소했습니다.")
+        self._refresh_shutdown_status()
+
+    def _clear_shutdown_deadline(self):
+        cfg = config_manager.load_config()
+        if cfg.get("auto_shutdown_at"):
+            cfg["auto_shutdown_at"] = 0
+            config_manager.save_config(cfg)
+            self.config_data = config_manager.load_config()
+
+    def _shutdown_deadline(self) -> float:
+        try:
+            return float(self.config_data.get("auto_shutdown_at", 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _refresh_shutdown_status(self):
+        deadline = self._shutdown_deadline()
+        left = int(deadline - time.time()) if deadline else 0
+        if left > 0:
+            h, rest = divmod(left, 3600)
+            m, sec = divmod(rest, 60)
+            self.shutdown_status_label.config(
+                text=f"예약됨: {time.strftime('%m월 %d일 %H:%M', time.localtime(deadline))}에 종료\n"
+                     f"남은 시간 {h}시간 {m:02d}분 {sec:02d}초",
+                foreground="#c00")
+            self.shutdown_cancel_button.state(["!disabled"])
+        else:
+            if deadline:
+                self._clear_shutdown_deadline()  # 지난 예약 기록은 지운다
+            self.shutdown_status_label.config(text="예약 없음", foreground="#666")
+            self.shutdown_cancel_button.state(["disabled"])
+
+    def _poll_shutdown_status(self):
+        self._refresh_shutdown_status()
+        self.after(1000, self._poll_shutdown_status)
 
     def _on_news_source_changed(self):
         """선택된 소스(네이트온/구글/직접입력)에 해당하는 입력만 활성화한다."""
@@ -599,7 +725,9 @@ class MainApp(tk.Tk):
 
     # ---------------------------------------------------------- 네이버작업 탭
     def _build_naver_panel(self, parent):
-        box = ttk.Frame(parent, padding=12)
+        # 항목이 많아 창이 작으면 넘치므로 설정 탭처럼 스크롤되게 한다.
+        _, scroll_frame = self._build_scrollable_panel(parent)
+        box = ttk.Frame(scroll_frame, padding=12)
         box.pack(fill="both", expand=True)
 
         ttk.Label(
@@ -613,9 +741,55 @@ class MainApp(tk.Tk):
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
 
-        # ① 네이버 로그인 — naver_draft.py --login 실행 (naver-draft-automation의 시작하기.bat과 같은 방식)
+        # ① 글을 가져올 깃허브 저장소 — naver-draft-automation/config.json의 repo ("아이디/저장소").
+        # 깃허브 탭의 업로드 저장소와 따로 정할 수 있다. 토큰은 깃허브 탭의 업로드 토큰을 같이 쓴다.
+        source_box = ttk.LabelFrame(box, text="① 글 가져올 깃허브 저장소", padding=10)
+        source_box.pack(fill="x", pady=6)
+        ttk.Label(
+            source_box,
+            text="네이버에 쓸 글을 이 저장소의 posts 폴더에서 가져옵니다.\n"
+                 "깃허브 탭에서 글을 올리는 저장소와 달라도 됩니다.\n"
+                 "토큰은 깃허브 탭의 업로드 토큰을 같이 씁니다.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(0, 6))
+        source_owner, source_repo = naver_runner.load_source_repo()
+        owner_row = ttk.Frame(source_box)
+        owner_row.pack(fill="x", pady=2)
+        ttk.Label(owner_row, text="깃허브 아이디", width=12).pack(side="left")
+        self.naver_source_owner_var = tk.StringVar(value=source_owner)
+        ttk.Entry(owner_row, textvariable=self.naver_source_owner_var).pack(side="left", fill="x", expand=True)
+        repo_row = ttk.Frame(source_box)
+        repo_row.pack(fill="x", pady=2)
+        ttk.Label(repo_row, text="저장소 이름", width=12).pack(side="left")
+        self.naver_source_repo_var = tk.StringVar(value=source_repo)
+        ttk.Entry(repo_row, textvariable=self.naver_source_repo_var).pack(side="left", fill="x", expand=True)
+        self.naver_source_label = ttk.Label(source_box, text="", foreground="#666", justify="left")
+        self.naver_source_label.pack(anchor="w", pady=(4, 0))
+        self._refresh_naver_source_label()
+
+        # 정한 간격마다 이 저장소를 확인해, 네이버에 안 쓴 오늘 글이 있으면 쓴다.
+        check_row = ttk.Frame(source_box)
+        check_row.pack(fill="x", pady=(8, 0))
+        ttk.Label(check_row, text="확인 간격", width=12).pack(side="left")
+        self.naver_check_combo = ttk.Combobox(
+            check_row, state="readonly", width=10,
+            values=[NAVER_CHECK_OFF] + [f"{m}분" for m in NAVER_CHECK_MINUTES])
+        self.naver_check_combo.pack(side="left")
+        self.naver_check_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_naver_check_changed())
+        ttk.Label(check_row, text="마다 확인").pack(side="left", padx=(4, 0))
+        self.naver_check_label = ttk.Label(source_box, text="", foreground="#666", justify="left")
+        self.naver_check_label.pack(anchor="w", pady=(4, 0))
+        self._naver_check_after_id = None
+        self._naver_check_next_at = 0.0
+        saved_minutes = self.config_data.get("naver_source_check_minutes", 0)
+        self.naver_check_combo.set(
+            f"{saved_minutes}분" if saved_minutes in NAVER_CHECK_MINUTES else NAVER_CHECK_OFF)
+        self._schedule_naver_check()
+
+        # ② 네이버 로그인 — naver_draft.py --login 실행 (naver-draft-automation의 시작하기.bat과 같은 방식)
         saved_id, _has_saved_password = naver_runner.saved_credential_info()
-        login_box = ttk.LabelFrame(box, text="① 네이버 로그인", padding=10)
+        login_box = ttk.LabelFrame(box, text="② 네이버 로그인", padding=10)
         login_box.pack(fill="x", pady=6)
         ttk.Label(
             login_box,
@@ -666,7 +840,7 @@ class MainApp(tk.Tk):
         ).pack(anchor="w", pady=(6, 0))
         self._refresh_naver_saved_label()
 
-        auto_box = ttk.LabelFrame(box, text="② 이어서 진행", padding=10)
+        auto_box = ttk.LabelFrame(box, text="③ 이어서 진행", padding=10)
         auto_box.pack(fill="x", pady=6)
         self.naver_auto_var = tk.BooleanVar(value=self.naver_auto_run)
         ttk.Checkbutton(
@@ -719,7 +893,7 @@ class MainApp(tk.Tk):
         self.naver_publish_desc_label.pack(anchor="w", pady=(4, 0))
         self._apply_naver_publish_to_ui(naver_runner.load_publish_delay())
 
-        status_box = ttk.LabelFrame(box, text="③ 실행 상태", padding=10)
+        status_box = ttk.LabelFrame(box, text="④ 실행 상태", padding=10)
         status_box.pack(fill="x", pady=6)
         self.naver_script_label = ttk.Label(status_box, text="", justify="left")
         self.naver_script_label.pack(anchor="w")
@@ -732,14 +906,144 @@ class MainApp(tk.Tk):
 
         ttk.Label(
             box,
-            text="발행 옵션은 naver-draft-automation 폴더의 시작하기.bat\n"
-                 "화면과 같은 설정(config.json)을 씁니다.",
+            text="글 가져올 저장소와 발행 옵션은 naver-draft-automation 폴더의\n"
+                 "시작하기.bat 화면과 같은 설정(config.json)을 씁니다.",
             foreground="#666",
             justify="left",
         ).pack(anchor="w", pady=(12, 0))
 
+        # 이 탭의 설정을 한 번에 저장 (저장소, 네이버 아이디/비밀번호, 이어서 진행, 발행 옵션)
+        ttk.Button(box, text="💾 설정 저장", command=self._on_naver_save_clicked).pack(fill="x", pady=(12, 0))
+
         self._naver_prev_job = None
         self._refresh_naver_status()
+
+    def _current_naver_check_minutes(self) -> int:
+        """드롭박스의 확인 간격(분). 사용 안 함이면 0."""
+        try:
+            minutes = int(self.naver_check_combo.get().replace("분", ""))
+        except ValueError:
+            return 0
+        return minutes if minutes in NAVER_CHECK_MINUTES else 0
+
+    def _schedule_naver_check(self):
+        """확인 타이머를 (다시) 건다. 간격을 바꾸면 그때부터 새 간격으로 센다."""
+        if self._naver_check_after_id is not None:
+            self.after_cancel(self._naver_check_after_id)
+            self._naver_check_after_id = None
+        minutes = self._current_naver_check_minutes()
+        if minutes:
+            self._naver_check_next_at = time.time() + minutes * 60
+            self._naver_check_after_id = self.after(minutes * 60 * 1000, self._on_naver_check_timer)
+        else:
+            self._naver_check_next_at = 0.0
+        self._refresh_naver_check_label()
+
+    def _refresh_naver_check_label(self):
+        if self._naver_check_next_at:
+            text = (f"다음 확인: {time.strftime('%H:%M', time.localtime(self._naver_check_next_at))}\n"
+                    "안 쓴 글이 있으면 '한번 실행시 글쓰는 수'만큼 씁니다.")
+        else:
+            text = "저장소를 정기적으로 확인하지 않습니다."
+        self.naver_check_label.config(text=text)
+
+    def _on_naver_check_changed(self):
+        minutes = self._current_naver_check_minutes()
+        cfg = config_manager.load_config()
+        cfg["naver_source_check_minutes"] = minutes
+        config_manager.save_config(cfg)
+        self.config_data = config_manager.load_config()
+        self._schedule_naver_check()
+        self._append_log(f"[네이버작업] 저장소 확인 간격: {f'{minutes}분' if minutes else NAVER_CHECK_OFF}")
+
+    def _on_naver_check_timer(self):
+        """확인 간격마다 불린다. 글 목록 확인과 글쓰기는 naver_runner가 별도 스레드에서 한다."""
+        self._naver_check_after_id = None
+        minutes = self._current_naver_check_minutes()
+        if not naver_runner.script_exists():
+            self._append_log("[네이버작업] 저장소 확인: 실행 파일이 없어 건너뜁니다.")
+        elif self.naver_runner.is_running():
+            # 지금 쓰는 중(또는 로그인 중)이면 다음 확인 때 다시 본다
+            self._append_log("[네이버작업] 저장소 확인: 네이버작업이 실행 중이라 이번에는 건너뜁니다.")
+        else:
+            self.naver_runner.request_run(f"저장소 {minutes}분 간격 확인", limit=self._naver_write_limit())
+        self._schedule_naver_check()
+
+    def _refresh_naver_source_label(self):
+        owner, repo = naver_runner.load_source_repo()
+        self.naver_source_label.config(text=f"지금 가져오는 저장소: {owner}/{repo}" if owner and repo
+                                       else "지금 가져오는 저장소: (없음)")
+
+    def _on_naver_save_clicked(self):
+        """네이버작업 탭의 설정을 한 번에 저장한다.
+        - 글 가져올 저장소, 발행 옵션 → naver-draft-automation/config.json
+        - 이어서 진행 → config.json(news-bot)
+        - 아이디/비밀번호 → naver-draft-automation/credentials.json (비밀번호를 넣었고 '저장'이 켜져 있을 때만,
+          naver_draft.py --login과 같은 방식으로 암호화)"""
+        owner = self.naver_source_owner_var.get().strip()
+        repo = self.naver_source_repo_var.get().strip()
+        if not naver_runner.is_valid_owner(owner):
+            messagebox.showwarning("확인", "깃허브 아이디를 올바르게 입력해주세요.\n(영문, 숫자, - 만 쓸 수 있습니다)")
+            return
+        if not naver_runner.is_valid_repo(repo):
+            messagebox.showwarning("확인", "저장소 이름을 올바르게 입력해주세요.\n(영문, 숫자, - _ . 만 쓸 수 있습니다)")
+            return
+
+        user_id = self.naver_id_var.get().strip()
+        password = self.naver_pw_var.get()
+        save_cred = bool(self.naver_save_cred_var.get())
+        if password and not user_id:
+            messagebox.showwarning("확인", "네이버 아이디를 입력해주세요.")
+            return
+        if password and self.naver_runner.current_job() == naver_runner.JOB_LOGIN:
+            messagebox.showinfo("확인", "네이버 로그인이 진행 중입니다. 끝난 뒤 다시 저장해주세요.")
+            return
+
+        failed = []
+        done = []
+        delay = self._current_naver_publish_delay()
+        if naver_runner.save_naver_config({"repo": f"{owner}/{repo}", "publishDelayMinutes": int(delay)}):
+            done.append(f"글 가져올 저장소: {owner}/{repo}")
+            names = {-1: "임시저장", 0: "즉시발행"}
+            done.append(f"발행 옵션: {names.get(delay, f'예약저장 {delay}분')}")
+        else:
+            failed.append(f"저장소·발행 옵션 ({naver_runner.NAVER_CONFIG_PATH})")
+
+        enabled = bool(self.naver_auto_var.get())
+        self.naver_auto_run = enabled
+        cfg = config_manager.load_config()
+        cfg["naver_auto_run_after_upload"] = enabled
+        config_manager.save_config(cfg)
+        self.config_data = config_manager.load_config()
+        done.append(f"깃허브 업로드 후 네이버작업까지 진행: {'켬' if enabled else '끔'}")
+        check_minutes = self._current_naver_check_minutes()
+        if self.config_data.get("naver_source_check_minutes", 0) != check_minutes:
+            cfg = config_manager.load_config()
+            cfg["naver_source_check_minutes"] = check_minutes
+            config_manager.save_config(cfg)
+            self.config_data = config_manager.load_config()
+            self._schedule_naver_check()
+        done.append(f"저장소 확인 간격: {f'{check_minutes}분' if check_minutes else NAVER_CHECK_OFF}")
+
+        if password and save_cred:
+            if naver_runner.save_credentials(user_id, password):
+                done.append("네이버 아이디, 비밀번호 (암호화 저장)")
+                self.naver_pw_var.set("")
+            else:
+                failed.append("네이버 아이디, 비밀번호 (암호화 저장 실패)")
+        elif password and not save_cred:
+            done.append("네이버 아이디, 비밀번호: '아이디, 비밀번호 저장'이 꺼져 있어 저장하지 않음")
+        else:
+            done.append("네이버 아이디, 비밀번호: 비밀번호를 넣지 않아 그대로 둠")
+
+        self._refresh_naver_source_label()
+        self._refresh_naver_saved_label()
+        for line in done:
+            self._append_log(f"[네이버작업] 설정 저장 — {line}")
+        if failed:
+            messagebox.showerror("저장 실패", "다음 설정을 저장하지 못했습니다.\n" + "\n".join(failed))
+        else:
+            messagebox.showinfo("저장 완료", "네이버작업 설정이 저장되었습니다.\n\n" + "\n".join(done))
 
     def _refresh_naver_saved_label(self):
         _saved_id, has_saved_password = naver_runner.saved_credential_info()
@@ -999,6 +1303,8 @@ class MainApp(tk.Tk):
         self.minute_combo.set(f"{int(cfg.get('schedule_minute', 0)):02d}")
         self.delay_entry.insert(0, str(cfg.get("api_call_delay_sec", 8)))
         self.max_articles_entry.insert(0, str(cfg.get("max_articles_per_cycle", 3)))
+        self.shutdown_hours_spin.set(str(cfg.get("auto_shutdown_hours", 1)))
+        self.shutdown_minutes_spin.set(str(cfg.get("auto_shutdown_minutes", 0)))
 
         self.text_api_mask_label.config(
             text=f"현재 저장된 키: {config_manager.mask_key(cfg.get('text_ai_api_key',''))}")

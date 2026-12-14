@@ -152,7 +152,12 @@ def run_one_cycle(config: dict, log=print, stop_event=None, on_github_uploaded=N
         safe_title = _re.sub(r"[^0-9A-Za-z가-힣]+", "_", generated.get("title", "untitled")).strip("_")[:40]
         base_filename = f"{time.strftime('%Y%m%d_%H%M%S')}_{safe_title}"
 
-        if config.get("image_style") == "텍스트 썸네일":
+        if config.get("image_style") == "이미지 없음":
+            # 썸네일을 넣지 않는다. 다른 스타일에서 AI 이미지 생성이 실패했을 때
+            # 텍스트 썸네일로 대체하는 것은 generate_thumbnail 안에서 그대로 한다.
+            log("[이미지생성] '이미지 없음' 스타일 — 썸네일 없이 HTML을 만듭니다.")
+            image_path = None
+        elif config.get("image_style") == "텍스트 썸네일":
             log("[이미지생성] '텍스트 썸네일' 스타일 — AI 이미지 생성 없이 제목 썸네일을 만듭니다.")
             image_path = image_generator._create_local_fallback_thumbnail(
                 base_filename, generated.get("title", ""), label
@@ -169,7 +174,7 @@ def run_one_cycle(config: dict, log=print, stop_event=None, on_github_uploaded=N
                 label=label,
             )
 
-        if not image_path:
+        if not image_path and config.get("image_style") != "이미지 없음":
             log("[사이클] 이미지 생성 실패 — 이미지 없이 HTML을 생성합니다.")
 
         # 4) 이미지 + 재작성 뉴스를 조합해 HTML 생성 (체크된 브랜드커넥트 링크 포함)

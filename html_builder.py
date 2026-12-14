@@ -370,10 +370,11 @@ BRAND_LINK_CSS = """
     display: block; text-decoration: none; color: inherit;
   }
   .brand-og-image-wrap {
-    width: 100%; background: #f7f7f7; line-height: 0;
+    width: 100%; background: #f7f7f7; line-height: 0; text-align: center;
   }
   .brand-og-image-wrap img {
-    width: 100%; height: auto; display: block; border: 0;
+    width: 50%; max-width: 156px; height: auto; display: block;
+    margin: 0 auto; border: 0;
   }
   .brand-og-body {
     padding: 14px 16px 12px; text-align: left;
@@ -448,7 +449,8 @@ def _brand_link_html(url: str, preview: dict = None) -> str:
             f'style="max-width:312px;width:60%;margin:28px auto;">'
             f'<a href="{safe_url}" target="_blank" rel="nofollow sponsored noopener">'
             f'<div class="brand-og-image-wrap">'
-            f'<img src="{safe_image}" alt="{safe_product}">'
+            f'<img src="{safe_image}" alt="{safe_product}" '
+            f'style="width:50%;max-width:156px;height:auto;display:block;margin:0 auto;border:0;">'
             f"</div>"
             f'<div class="brand-og-body">'
             f'<div class="brand-og-title">{safe_product}</div>'

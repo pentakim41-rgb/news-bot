@@ -29,6 +29,10 @@
   "github_upload_repo2": "",
   "github_upload_repo3": "",
   "naver_auto_run_after_upload": true,
+  "naver_source_check_minutes": 0,
+  "auto_shutdown_hours": 1,
+  "auto_shutdown_minutes": 0,
+  "auto_shutdown_at": 0,
   "admin_web_user": "",
   "admin_web_pass": ""
 }

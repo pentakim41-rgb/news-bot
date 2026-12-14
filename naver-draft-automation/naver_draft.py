@@ -284,10 +284,14 @@ def release_lock() -> None:
 def http_get(url: str, accept: str = "application/vnd.github+json") -> bytes:
     # GitHub download_url에는 한글이 그대로 들어 있어 퍼센트 인코딩이 필요하다.
     url = urllib.parse.quote(url, safe=":/?&=%#")
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "naver-draft-automation", "Accept": accept},
-    )
+    headers = {"User-Agent": "naver-draft-automation", "Accept": accept}
+    # news-bot이 실행할 때 넘겨주는 깃허브 토큰 (비공개 저장소 읽기, 조회 횟수 제한 완화).
+    # 없으면 지금처럼 토큰 없이 읽는다. 깃허브 주소에만 붙인다.
+    token = os.environ.get("NAVER_GITHUB_TOKEN", "").strip()
+    host = urllib.parse.urlsplit(url).hostname or ""
+    if token and host in ("api.github.com", "raw.githubusercontent.com"):
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as resp:
         return resp.read()
 

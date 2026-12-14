@@ -78,6 +78,12 @@ DEFAULT_CONFIG = {
     "github_upload_repo3": "",
     # 깃허브 업로드 성공 후 naver-draft-automation/naver_draft.py 자동 실행 (네이버작업 탭)
     "naver_auto_run_after_upload": True,
+    # 네이버작업 탭 '저장소 확인 간격'(분): 이 간격마다 글 가져올 저장소를 확인해 안 쓴 글을 쓴다. 0이면 사용 안 함
+    "naver_source_check_minutes": 0,
+    # 설정 탭 '컴퓨터 자동종료': 마지막에 고른 남은 시간, 예약된 종료 시각(유닉스 초, 0이면 예약 없음)
+    "auto_shutdown_hours": 1,
+    "auto_shutdown_minutes": 0,
+    "auto_shutdown_at": 0,
     # 관리자 웹(127.0.0.1:5000) 로그인 — 비워 두면 관리자 웹 로그인이 거부됨
     "admin_web_user": "",
     "admin_web_pass": "",
