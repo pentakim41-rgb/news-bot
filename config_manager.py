@@ -78,8 +78,13 @@ DEFAULT_CONFIG = {
     "github_upload_repo3": "",
     # 깃허브 업로드 성공 후 naver-draft-automation/naver_draft.py 자동 실행 (네이버작업 탭)
     "naver_auto_run_after_upload": True,
-    # 네이버작업 탭 '저장소 확인 간격'(분): 이 간격마다 글 가져올 저장소를 확인해 안 쓴 글을 쓴다. 0이면 사용 안 함
+    # 네이버작업 탭 '네이버에 글 쓰는 방법': chain(업로드 후 진행) / interval(확인 간격) / manual(수동).
+    # 비어 있으면 예전 설정(naver_auto_run_after_upload, naver_source_check_minutes)으로 정한다.
+    "naver_write_mode": "",
+    # '깃허브 확인후 블로그에 글쓰기 간격'(분, 10~60). 0이면 아직 고른 적 없음(기본 30분)
     "naver_source_check_minutes": 0,
+    # 업로드된 글 탭 '외부에서 수정한 리스트'에서 [선택 삭제]로 목록에서 지운 글 ("아이디/저장소/글 이름")
+    "external_list_hidden": [],
     # 설정 탭 '컴퓨터 자동종료': 마지막에 고른 남은 시간, 예약된 종료 시각(유닉스 초, 0이면 예약 없음)
     "auto_shutdown_hours": 1,
     "auto_shutdown_minutes": 0,

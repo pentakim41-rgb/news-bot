@@ -32,6 +32,7 @@ import logging
 import os
 import random
 import re
+import shutil
 import sys
 import time
 import urllib.error
@@ -296,8 +297,26 @@ def http_get(url: str, accept: str = "application/vnd.github+json") -> bytes:
         return resp.read()
 
 
+def _post_entry(name: str, path: str, is_file: bool) -> dict | None:
+    """posts/ 바로 아래 항목 하나를 글 정보로 만든다. 이름이 YYYYMMDD_HHMMSS_로 시작해야 한다.
+    - 폴더 글: posts/<폴더>/<글>.html  → 글 이름 = 폴더 이름
+    - 파일 글: posts/<글>.html          → 글 이름 = 확장자를 뺀 파일 이름 (html_path에 파일 경로)"""
+    if is_file:
+        if not re.search(r"\.html?$", name, re.IGNORECASE):
+            return None
+        name = re.sub(r"\.html?$", "", name, flags=re.IGNORECASE)
+    m = re.match(r"^(\d{8})_\d{6}_", name)
+    if not m:
+        return None
+    entry = {"folder": name, "date": m.group(1), "path": path}
+    if is_file:
+        entry["html_path"] = path
+    return entry
+
+
 def github_list_post_folders(cfg: dict) -> list[dict]:
-    """posts/ 폴더 목록을 가져온다. 폴더명은 YYYYMMDD_... 형식만 대상."""
+    """posts/ 아래 글 목록을 가져온다. 이름이 YYYYMMDD_HHMMSS_로 시작하는 것만 대상.
+    글 폴더(posts/<폴더>/글.html)와 바로 들어 있는 글 파일(posts/<글>.html) 둘 다 읽는다."""
     repo = cfg["repo"]
     branch = cfg.get("branch", "main")
     posts_dir = cfg.get("postsDir", "posts")
@@ -310,14 +329,14 @@ def github_list_post_folders(cfg: dict) -> list[dict]:
         prefix = posts_dir.rstrip("/") + "/"
         for item in data.get("tree", []):
             path = item.get("path", "")
-            if item.get("type") != "tree" or not path.startswith(prefix):
+            if item.get("type") not in ("tree", "blob") or not path.startswith(prefix):
                 continue
             name = path[len(prefix):]
             if "/" in name:
                 continue
-            m = re.match(r"^(\d{8})_\d{6}_", name)
-            if m:
-                folders.append({"folder": name, "date": m.group(1), "path": path})
+            entry = _post_entry(name, path, is_file=(item.get("type") == "blob"))
+            if entry:
+                folders.append(entry)
     except Exception as e:  # noqa: BLE001
         log.warning("trees API 실패, contents API로 대체합니다: %s", e)
         folders = []
@@ -328,20 +347,27 @@ def github_list_post_folders(cfg: dict) -> list[dict]:
         )
         data = json.loads(http_get(url).decode("utf-8"))
         for item in data:
-            if item.get("type") != "dir":
+            if item.get("type") not in ("dir", "file"):
                 continue
-            name = item.get("name", "")
-            m = re.match(r"^(\d{8})_\d{6}_", name)
-            if m:
-                folders.append({"folder": name, "date": m.group(1), "path": item.get("path", "")})
+            entry = _post_entry(item.get("name", ""), item.get("path", ""),
+                                is_file=(item.get("type") == "file"))
+            if entry:
+                folders.append(entry)
     folders.sort(key=lambda x: x["folder"])
     return folders
 
 
 def fetch_post(cfg: dict, folder_info: dict) -> dict:
-    """폴더 안의 .html 파일을 찾아 제목/본문/태그를 추출한다."""
+    """글의 .html 파일을 읽어 제목/본문/태그를 추출한다. 폴더 글이면 폴더 안의 .html을 찾는다."""
     repo = cfg["repo"]
     branch = cfg.get("branch", "main")
+    if folder_info.get("html_path"):
+        return _fetch_post_html(
+            cfg, folder_info,
+            raw_url=(f"https://raw.githubusercontent.com/{repo}/{branch}/"
+                     f"{urllib.parse.quote(folder_info['html_path'])}"),
+            filename=folder_info["html_path"].rsplit("/", 1)[-1],
+        )
     folder_path = folder_info["path"] or f"{cfg.get('postsDir', 'posts')}/{folder_info['folder']}"
     url = (
         f"https://api.github.com/repos/{repo}/contents/"
@@ -362,10 +388,22 @@ def fetch_post(cfg: dict, folder_info: dict) -> dict:
             f"https://raw.githubusercontent.com/{repo}/{branch}/"
             f"{urllib.parse.quote(html_item['path'])}"
         )
+    return _fetch_post_html(cfg, folder_info, raw_url=raw_url, filename=html_item["name"])
+
+
+def _fetch_post_html(cfg: dict, folder_info: dict, raw_url: str, filename: str) -> dict:
     raw_html = http_get(raw_url, accept="text/html").decode("utf-8", errors="replace")
 
-    title = extract_title(raw_html) or title_from_filename(html_item["name"])
+    title = extract_title(raw_html) or title_from_filename(filename)
     body_html = extract_body_html(raw_html, raw_url)
+    # 브랜드커넥트 상품 이미지는 BRAND_IMAGE_TYPE 크기 주소로 바꾸고 (에디터가 스타일 크기를 무시함),
+    # 이미지 아래 글은 상품명 한 줄만 남긴다
+    body_html = simplify_brand_cards(resize_brand_images(body_html))
+    # 테마 장식 글자('Editorial' 등)와 소제목 앞 순서 번호(01, 02 …)는 빼고,
+    # 첫 소제목 위에 빈 줄 2개 (윗줄과 붙어 보이지 않게)
+    body_html = remove_subheading_numbers(remove_theme_labels(body_html))
+    body_html = add_gap_before_first_subheading(body_html)
+    body_html = avoid_link_preview_cards(body_html)
     plain_text = html_to_text(body_html)
     tags = extract_tags(raw_html, cfg.get("maxTags", 30))
     return {
@@ -413,6 +451,266 @@ def extract_body_html(raw_html: str, raw_url: str) -> str:
 
     body = re.sub(r"""src=(["'])([^"']+)\1""", fix_src, body, flags=re.IGNORECASE)
     return body.strip()
+
+
+# 본문 이미지 처리.
+# 네이버 에디터에 HTML로 붙여넣으면 data:image(HTML 안에 넣은 이미지)는 버려진다. 그래서 본문 이미지는
+# 실제 파일로 만들어 에디터의 '사진' 버튼으로 올리고, 본문은 이미지 기준으로 조각내
+# [조각0] 이미지1 [조각1] 이미지2 ... [마지막 조각] 순서로 넣는다.
+# 단, 링크 안에 있는 주소 이미지(브랜드커넥트 상품 카드)는 예전처럼 HTML 조각에 그대로 두고 붙여넣는다.
+# 그래야 이미지에 상품 링크가 걸린다. 크기는 주소의 type 값으로 정한다 (BRAND_IMAGE_TYPE).
+IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE | re.DOTALL)
+DATA_URI_RE = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.*)$", re.IGNORECASE | re.DOTALL)
+IMAGE_TMP_DIR = BASE_DIR / "tmp_images"
+_UPLOAD_EXT = {"jpeg": "jpg", "jpg": "jpg", "png": "png", "gif": "gif"}
+
+
+def _tag_attr(tag: str, name: str) -> str:
+    m = re.search(rf"""\b{name}\s*=\s*(["'])(.*?)\1""", tag, re.IGNORECASE | re.DOTALL)
+    return html_lib.unescape(m.group(2)).strip() if m else ""
+
+
+def _move_figcaptions_to_img(body_html: str) -> str:
+    """<figure> 안 이미지의 <figcaption> 글을 img의 data-nb-caption 속성으로 옮기고 figcaption은 뺀다.
+    (캡션은 이미지를 올린 뒤 이미지 아래 문단으로 따로 넣는다)"""
+
+    def fix_figure(m: re.Match) -> str:
+        inner = m.group(0)
+        cap = re.search(r"<figcaption\b[^>]*>(.*?)</figcaption>", inner, re.IGNORECASE | re.DOTALL)
+        if not cap or not IMG_TAG_RE.search(inner):
+            return inner
+        caption = html_lib.escape(clean_text(cap.group(1)))
+        inner = inner.replace(cap.group(0), "", 1)
+        return IMG_TAG_RE.sub(lambda t: t.group(0)[:4] + f' data-nb-caption="{caption}"' + t.group(0)[4:],
+                              inner, count=1)
+
+    return re.sub(r"<figure\b.*?</figure>", fix_figure, body_html, flags=re.IGNORECASE | re.DOTALL)
+
+
+def _open_anchor_tags(html_text: str) -> str:
+    """끝까지 닫히지 않은 <a ...> 여는 태그들. 이미지에서 잘린 링크(브랜드커넥트 카드 등)를
+    다음 조각 앞에 다시 열어 글자 링크가 살아 있게 한다."""
+    stack: list[str] = []
+    for m in re.finditer(r"<a\b[^>]*>|</a\s*>", html_text, re.IGNORECASE):
+        if m.group(0).lower().startswith("</a"):
+            if stack:
+                stack.pop()
+        else:
+            stack.append(m.group(0))
+    return "".join(stack)
+
+
+def _is_linked_url_image(src: str, html_before: str) -> bool:
+    """링크(<a>) 안에 있는 주소(http/https) 이미지인지. 브랜드커넥트 상품 카드 이미지가 여기에 해당한다."""
+    return bool(re.match(r"^https?://", src, re.IGNORECASE)) and bool(_open_anchor_tags(html_before))
+
+
+def _image_bytes(src: str) -> tuple[bytes, str] | None:
+    """img src를 (바이트, 형식)으로. data:image는 디코딩, http(s)는 내려받는다. 못 쓰는 src는 None."""
+    m = DATA_URI_RE.match(src)
+    if m:
+        return base64.b64decode(re.sub(r"\s+", "", m.group(2))), m.group(1).lower()
+    if re.match(r"^https?://", src, re.IGNORECASE):
+        req = urllib.request.Request(src, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            ctype = resp.headers.get_content_type()
+            data = resp.read()
+        if not ctype.startswith("image/"):
+            raise ValueError(f"이미지가 아닙니다 ({ctype}): {src[:80]}")
+        return data, ctype.split("/", 1)[1].lower()
+    return None
+
+
+def _uploadable(data: bytes, subtype: str) -> tuple[bytes, str]:
+    """네이버에 올릴 형식으로. jpg/png/gif는 그대로, webp 등은 JPEG로 바꾼다 (Pillow가 없으면 그대로)."""
+    if subtype in _UPLOAD_EXT:
+        return data, _UPLOAD_EXT[subtype]
+    try:
+        import io
+
+        from PIL import Image
+
+        with Image.open(io.BytesIO(data)) as im:
+            buf = io.BytesIO()
+            im.convert("RGB").save(buf, "JPEG", quality=92)
+            return buf.getvalue(), "jpg"
+    except Exception as e:  # noqa: BLE001
+        log.warning("이미지를 JPEG로 바꾸지 못해 원래 형식(%s)으로 올립니다: %s", subtype, e)
+        return data, re.sub(r"[^a-z0-9]", "", subtype) or "img"
+
+
+def post_image_dir(folder: str) -> Path:
+    """글 하나의 본문 이미지를 잠깐 저장하는 폴더."""
+    return IMAGE_TMP_DIR / re.sub(r"[^\w.-]", "_", folder)[:80]
+
+
+def build_post_parts(body_html: str, folder: str) -> tuple[list[str], list[dict]]:
+    """본문 이미지를 임시 파일로 저장하고, 본문을 그 이미지 기준으로 조각낸다.
+    반환: (조각 목록, 이미지 목록). 조각 수 = 이미지 수 + 1.
+    링크 안의 주소 이미지(브랜드커넥트)는 올리지 않고 조각 HTML에 그대로 남긴다. 그 밖의 <img>는 조각에 없다.
+    이미지: {"path", "caption"}. 이미지를 못 받으면 예외 (이미지 수가 안 맞으면 발행하지 않으므로)."""
+    # 한 번에 글 하나만 처리하므로(잠금 파일), 앞서 실패한 글이 남긴 임시 이미지도 함께 지운다
+    shutil.rmtree(IMAGE_TMP_DIR, ignore_errors=True)
+    work_dir = post_image_dir(folder)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    html_src = _move_figcaptions_to_img(body_html)
+    parts: list[str] = []
+    images: list[dict] = []
+    pending = ""
+    pos = 0
+    for m in IMG_TAG_RE.finditer(html_src):
+        tag = m.group(0)
+        src = _tag_attr(tag, "src")
+        if _is_linked_url_image(src, html_src[:m.start()]):
+            continue  # 브랜드커넥트 이미지: 예전처럼 HTML로 붙여넣는다 (다음 조각에 그대로 들어감)
+        pending += html_src[pos:m.start()]
+        pos = m.end()
+        index = len(images) + 1
+        try:
+            got = _image_bytes(src)
+        except Exception as e:  # noqa: BLE001
+            raise RuntimeError(f"이미지 {index}을 가져오지 못했습니다: {e}") from e
+        if got is None:
+            log.warning("쓸 수 없는 이미지 주소라 뺍니다: %s", src[:80])
+            continue
+        data, ext = _uploadable(*got)
+        path = work_dir / f"image_{index:02d}.{ext}"
+        path.write_bytes(data)
+        images.append({"path": path, "caption": _tag_attr(tag, "data-nb-caption")})
+        parts.append(pending)
+        pending = _open_anchor_tags(pending)  # 잘린 링크는 다음 조각에서 다시 연다
+    pending += html_src[pos:]
+    parts.append(pending)
+    return parts, images
+
+
+# 브랜드커넥트 상품 이미지 크기: 네이버 쇼핑 이미지(pstatic.net) 주소의 type 값.
+# m320 → 가로세로 320px 안에 맞춤. (f320·w320은 없는 크기라 404가 난다. 바꾸기 전에 주소가 열리는지 확인한다)
+BRAND_IMAGE_TYPE = "m320"
+
+
+def _url_ok(url: str) -> bool:
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status == 200 and resp.headers.get_content_type().startswith("image/")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def resize_brand_images(body_html: str) -> str:
+    """링크 안의 네이버 쇼핑 이미지(브랜드커넥트 상품 이미지) 주소를 BRAND_IMAGE_TYPE 크기로 바꾼다.
+    네이버 에디터는 붙여넣은 이미지의 스타일 크기를 무시하고 이미지 원래 크기로 넣는다.
+    원본 주소(o1000 = 1000px)면 본문 너비만큼 크게 나오므로, 이미지 자체를 원하는 크기로 받는다."""
+
+    def repl(m: re.Match) -> str:
+        tag = m.group(0)
+        src = re.search(r"""\bsrc\s*=\s*(["'])(https?://[^"']+)\1""", tag, re.IGNORECASE)
+        if not src or not re.match(r"https?://[^/]*\.pstatic\.net/", src.group(2), re.IGNORECASE):
+            return tag
+        if not _open_anchor_tags(m.string[:m.start()]):
+            return tag  # 링크 밖의 이미지는 브랜드커넥트 상품 이미지가 아니다
+        old_url = html_lib.unescape(src.group(2))
+        if re.search(r"[?&]type=", old_url):
+            new_url = re.sub(r"([?&])type=[^&]*", rf"\g<1>type={BRAND_IMAGE_TYPE}", old_url)
+        else:
+            new_url = old_url + ("&" if "?" in old_url else "?") + f"type={BRAND_IMAGE_TYPE}"
+        if new_url == old_url or not _url_ok(new_url):
+            return tag
+        q = src.group(1)
+        return tag.replace(src.group(0), f"src={q}{html_lib.escape(new_url)}{q}", 1)
+
+    return IMG_TAG_RE.sub(repl, body_html)
+
+
+def remove_theme_labels(body_html: str) -> str:
+    """글 디자인(테마)이 넣는 영어 장식 글자를 뺀다: 'Editorial'(기본), 'FEATURE'·'Cover Image'(매거진),
+    'PREMIUM EDITION'(다크모드). 블로그 글에서는 본문과 상관없는 글자로 보인다."""
+    body_html = re.sub(
+        r"""<(div|span)\b[^>]*\bclass\s*=\s*(["'])[^"']*\b(?:minimal-mark|premium-top|badge)\b[^"']*\2[^>]*>.*?</\1>""",
+        "",
+        body_html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    return re.sub(
+        r"<figcaption\b[^>]*>\s*Cover Image\s*</figcaption>",
+        "",
+        body_html,
+        flags=re.IGNORECASE,
+    )
+
+
+def remove_subheading_numbers(body_html: str) -> str:
+    """소제목 앞 순서 번호(01, 02 …)를 뺀다. 글 HTML은 테마에 따라 <span class="h2-mark">01</span>이나
+    <span class="section-num">01</span>로 번호를 붙이는데, 에디터에서는 번호가 소제목 글자에 붙어
+    '0230억 손실'처럼 보인다."""
+    body_html = re.sub(
+        r"""<span\b[^>]*\bclass\s*=\s*(["'])[^"']*\b(?:h2-mark|section-num)\b[^"']*\1[^>]*>.*?</span>""",
+        "",
+        body_html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    # 그 밖의 형태: 소제목 맨 앞의 숫자만 든 span (예: <h2><span>03</span>제목</h2>)
+    return re.sub(
+        r"(<h[2-6]\b[^>]*>\s*)<span\b[^>]*>\s*\d{1,2}[.)]?\s*</span>",
+        r"\1",
+        body_html,
+        flags=re.IGNORECASE,
+    )
+
+
+def add_gap_before_first_subheading(body_html: str, lines: int = 2) -> str:
+    """첫 번째 소제목(h2~h6) 위에 빈 줄을 넣는다. 에디터에 붙여넣으면 소제목 위 여백(CSS)이 없어져
+    바로 윗줄과 붙어 보이기 때문이다. (다른 소제목 위에는 구분선이 있어 간격이 있다)"""
+    m = re.search(r"<h[2-6]\b", body_html, re.IGNORECASE)
+    if not m:
+        return body_html
+    return body_html[:m.start()] + "<p>&nbsp;</p>" * lines + body_html[m.start():]
+
+
+BRAND_CARD_RE = re.compile(
+    r"""<div\b[^>]*\bclass\s*=\s*(["'])[^"']*\bbrand-og-card\b[^"']*\1[^>]*>.*?</a>\s*</div>""",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def simplify_brand_cards(body_html: str) -> str:
+    """브랜드커넥트 카드를 '링크 걸린 상품 이미지' + '링크 걸린 상품명 한 줄'로 바꾸고 가운데 정렬한다.
+    카드 아래 글 3줄(상품명·스토어명·naver.me) 중 상품명만 남긴다.
+    상품명 줄 뒤에는 빈 줄을 둔다: 링크만 있는 줄 바로 뒤에 구분선(<hr>) 등이 오면
+    네이버 에디터가 그 링크로 미리보기 카드를 하나 더 만든다."""
+
+    def repl(m: re.Match) -> str:
+        card = m.group(0)
+        anchor = re.search(r"<a\b[^>]*>", card, re.IGNORECASE)
+        img = IMG_TAG_RE.search(card)
+        if not anchor or not img:
+            return card
+        center = ' align="center" style="text-align:center;"'  # 가운데 정렬 (에디터가 이 정렬을 따른다)
+        out = f'<div class="brand-og-card"{center}>{anchor.group(0)}{img.group(0)}</a></div>'
+        title = re.search(
+            r"""<div\b[^>]*\bclass\s*=\s*(["'])[^"']*\bbrand-og-title\b[^"']*\1[^>]*>(.*?)</div>""",
+            card,
+            re.IGNORECASE | re.DOTALL,
+        )
+        if title and clean_text(title.group(2)):
+            out += f'<p class="brand-og-title"{center}>{anchor.group(0)}{title.group(2).strip()}</a></p>'
+            out += "<p>&nbsp;</p>"  # 링크 미리보기 카드가 생기지 않게
+        return out
+
+    return BRAND_CARD_RE.sub(repl, body_html)
+
+
+def avoid_link_preview_cards(body_html: str) -> str:
+    """링크만 있는 문단 바로 뒤에 구분선(<hr>)이 오면 사이에 빈 줄을 넣는다.
+    그대로 붙여넣으면 네이버 에디터가 그 링크로 미리보기 카드를 하나 더 만든다."""
+    return re.sub(
+        r"(<p\b[^>]*>\s*<a\b[^>]*>(?:(?!</?p\b).)*?</a>\s*</p>)(\s*<hr\b)",
+        r"\1<p>&nbsp;</p>\2",
+        body_html,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
 
 
 def clean_text(fragment: str) -> str:
@@ -836,10 +1134,10 @@ def page_text(page) -> str:
 
 
 def editor_frame(page):
-    """스마트에디터 본문(.se-main-container)이 있는 프레임을 찾는다."""
+    """스마트에디터 본문이 있는 프레임을 찾는다 (블로그 글쓰기는 PostWriteForm iframe 안에 있다)."""
     for frame in frames_of(page):
         try:
-            if frame.locator(".se-main-container").count() > 0:
+            if frame.locator(".se-main-container, .se-component.se-text, .se-documentTitle").count() > 0:
                 return frame
         except Exception:  # noqa: BLE001
             continue
@@ -911,18 +1209,8 @@ def scan_draft_titles(page) -> set[str]:
     return titles
 
 
-def paste_body(page, post: dict) -> bool:
-    """클립보드에 HTML을 쓰고 Ctrl+V로 붙여넣는다. 성공 여부 반환."""
-    context = page.context
-    try:
-        context.grant_permissions(
-            ["clipboard-read", "clipboard-write"], origin="https://blog.naver.com"
-        )
-    except Exception as e:  # noqa: BLE001
-        log.warning("클립보드 권한 부여 실패 (계속 시도): %s", e)
-
-    # 본문 영역 클릭해서 포커스
-    focused = False
+def _focus_editor_body(page) -> bool:
+    """본문 첫 문단을 클릭해 커서를 둔다."""
     for selector in (
         ".se-component.se-text .se-text-paragraph",
         ".se-main-container .se-text-paragraph",
@@ -932,37 +1220,151 @@ def paste_body(page, post: dict) -> bool:
         if el is not None:
             try:
                 el.click(timeout=3000)
-                focused = True
-                break
+                return True
             except Exception:  # noqa: BLE001
                 continue
-    if not focused:
+    return False
+
+
+def _paste_html(page, frame, html: str) -> bool:
+    """HTML 조각을 클립보드에 쓰고 커서 자리에 Ctrl+V 한다."""
+    try:
+        frame.evaluate(_WRITE_HTML_JS, {"html": html, "text": html_to_text(html)})
+    except Exception as e:  # noqa: BLE001
+        log.error("클립보드 쓰기 실패: %s", e)
+        return False
+    page.keyboard.press("Control+V")
+    page.wait_for_timeout(1500)
+    return True
+
+
+def _upload_with_photo_button(page, file_path: Path) -> bool:
+    """도구막대 '사진' 버튼을 눌러 파일을 올린다 (커서 자리에 들어간다).
+    버튼을 누르기 전에 파일 선택 창을 기다리게 걸어 두고, 뜨면 파일을 넣는다."""
+    candidates = []
+    for selector in ("button.se-image-toolbar-button", "button[data-name='image']"):
+        btn = find_visible(page, selector, timeout_ms=1500)
+        if btn is not None:
+            candidates.append((selector, btn))
+    if not candidates:
+        for frame in frames_of(page):
+            try:
+                btn = frame.get_by_role("button", name="사진", exact=True).first
+                if btn.is_visible(timeout=800):
+                    candidates.append(("'사진' 버튼", btn))
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    for name, btn in candidates:
+        try:
+            with page.expect_file_chooser(timeout=10000) as fc_info:
+                btn.click(timeout=3000)
+            fc_info.value.set_files(str(file_path))
+            return True
+        except Exception as e:  # noqa: BLE001
+            log.warning("사진 올리기 실패 (%s): %s", name, e)
+    return False
+
+
+def _upload_image(page, frame, image: dict, index: int, total: int) -> bool:
+    """이미지 파일 하나를 올리고, 에디터의 이미지 수가 늘어날 때까지 기다린다 (최대 60초)."""
+    before = _editor_image_count(frame)
+    if not _upload_with_photo_button(page, image["path"]):
+        log.error("본문 이미지 %d/%d: 사진 버튼으로 올리지 못했습니다.", index, total)
+        return False
+    for _ in range(60):
+        page.wait_for_timeout(1000)
+        if _editor_image_count(frame) > before:
+            log.info("본문 이미지 %d/%d 올림 (%s)", index, total, image["path"].name)
+            page.wait_for_timeout(1500)
+            return True
+    log.error("본문 이미지 %d/%d: 올렸지만 에디터에 나타나지 않았습니다.", index, total)
+    return False
+
+
+_BLOCK_TAG_RE = re.compile(r"<(?:p|h[1-6]|ul|ol|li|table|figure|blockquote|section|article)\b", re.IGNORECASE)
+
+
+def _pin_body_text_style(html_part: str) -> str:
+    """일반 글 태그에 글씨 크기·굵기가 없으면 기본 글씨를 적어 넣는다.
+    대상: p, li, figcaption, td, th, 그리고 안에 다른 블록 태그가 없는 가장 안쪽 div
+    (상품명, 해시태그 묶음 등). 소제목(h1~h6)과 그 안의 span은 건드리지 않는다.
+    네이버 에디터는 붙여넣는 글에 크기가 적혀 있지 않으면 커서 자리의 글씨 모양을 따른다."""
+
+    def pinned_open_tag(tag: str, attrs: str) -> str:
+        style = re.search(r"""\bstyle\s*=\s*(["'])(.*?)\1""", attrs, re.IGNORECASE | re.DOTALL)
+        add = ""
+        current = style.group(2) if style else ""
+        if not re.search(r"font-size\s*:", current, re.IGNORECASE):
+            add += "font-size:16px;"
+        if not re.search(r"font-weight\s*:", current, re.IGNORECASE):
+            add += "font-weight:normal;"
+        if not add:
+            return f"<{tag}{attrs}>"
+        if style:
+            q = style.group(1)
+            sep = "" if current.strip().endswith(";") or not current.strip() else ";"
+            attrs = attrs.replace(style.group(0), f"style={q}{current}{sep}{add}{q}", 1)
+        else:
+            attrs = f'{attrs} style="{add}"'
+        return f"<{tag}{attrs}>"
+
+    html_part = re.sub(
+        r"<(p|li|figcaption|td|th)\b([^>]*)>",
+        lambda m: pinned_open_tag(m.group(1), m.group(2)),
+        html_part,
+        flags=re.IGNORECASE,
+    )
+
+    def fix_div(m: re.Match) -> str:
+        inner = m.group(3)
+        if not html_to_text(inner).strip() or _BLOCK_TAG_RE.search(inner):
+            return m.group(0)
+        return pinned_open_tag(m.group(1), m.group(2)) + inner + "</div>"
+
+    # 가장 안쪽 div: 여는 태그와 첫 </div> 사이에 다른 <div가 없는 것
+    return re.sub(
+        r"<(div)\b([^>]*)>((?:(?!<div\b|</div>).)*)</div>",
+        fix_div,
+        html_part,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+
+
+def write_body(page, post: dict, parts: list[str], images: list[dict]) -> bool:
+    """본문 조각과 이미지를 차례로 넣는다: [조각0] 이미지1 [캡션1][조각1] 이미지2 ... [마지막 조각].
+    본문 전체를 한 번에 붙여넣지 않는다. 이미지 하나라도 실패하면 그 자리에서 멈추고 False."""
+    try:
+        page.context.grant_permissions(
+            ["clipboard-read", "clipboard-write"], origin="https://blog.naver.com"
+        )
+    except Exception as e:  # noqa: BLE001
+        log.warning("클립보드 권한 부여 실패 (계속 시도): %s", e)
+    if not _focus_editor_body(page):
         log.error("에디터 본문 영역을 찾지 못했습니다.")
         return False
 
     frame = editor_frame(page)
-    try:
-        frame.evaluate(
-            """async ({ html, text }) => {
-                const item = new ClipboardItem({
-                    'text/html': new Blob([html], { type: 'text/html' }),
-                    'text/plain': new Blob([text], { type: 'text/plain' }),
-                });
-                await navigator.clipboard.write([item]);
-            }""",
-            {"html": post["body_html"], "text": post["plain_text"]},
-        )
-    except Exception as e:  # noqa: BLE001
-        log.error("클립보드 쓰기 실패: %s", e)
-        return False
-
-    # 붙여넣기 전 화면 텍스트 길이 (비교 기준)
     before_len = len(page_text(page))
 
-    page.keyboard.press("Control+V")
+    for i, part in enumerate(parts):
+        if i > 0:
+            image = images[i - 1]
+            if not _upload_image(page, frame, image, i, len(images)):
+                return False
+            page.keyboard.press("Enter")  # 커서를 이미지 아래로
+            page.wait_for_timeout(500)
+            if image["caption"]:
+                part = f"<p>{html_lib.escape(image['caption'])}</p>" + part
+        if html_to_text(part).strip() or IMG_TAG_RE.search(part):
+            # 이미지 뒤 커서 자리의 글씨 모양(바로 앞 소제목의 굵게·크게)을 이어받지 않도록
+            # 일반 글 태그에 기본 글씨를 직접 적어 둔다. (소제목 h1~h6은 태그대로 들어간다)
+            if i > 0:
+                part = _pin_body_text_style(part)
+            if not _paste_html(page, frame, part):
+                return False
 
-    # 붙여넣기 검증: 에디터 내부 구조(class 이름)에 의존하지 않고,
-    # 화면 텍스트에서 본문 일부가 보이는지 + 텍스트가 얼마나 늘었는지로 확인한다.
+    # 붙여넣기 검증: 화면 텍스트에서 본문 일부가 보이는지 + 텍스트가 얼마나 늘었는지로 확인한다.
     plain = re.sub(r"\s+", " ", post["plain_text"]).strip()
     probe = ""
     if len(plain) > 60:
@@ -972,7 +1374,6 @@ def paste_body(page, post: dict) -> bool:
     growth = 0
     found = False
     for _ in range(12):
-        page.wait_for_timeout(1000)
         text_now = page_text(page)
         growth = len(text_now) - before_len
         if probe and probe in re.sub(r"\s+", " ", text_now):
@@ -980,6 +1381,7 @@ def paste_body(page, post: dict) -> bool:
             break
         if growth >= expected_growth:
             break
+        page.wait_for_timeout(1000)
     log.info(
         "붙여넣기 검증: 본문 일부 발견=%s, 텍스트 증가=%d자 (기대 최소 %d자)",
         found,
@@ -988,12 +1390,39 @@ def paste_body(page, post: dict) -> bool:
     )
     if found or growth >= expected_growth:
         return True
-    # 기대치엔 못 미쳐도 본문이 충분히 들어갔으면 임시저장까지는 진행한다.
-    # (발행 전 사용자가 직접 확인하므로, 여기서 버리는 것보다 낫다)
     if growth >= 500:
-        log.warning("본문이 기대보다 짧지만 %d자 늘었습니다. 임시저장까지 진행합니다.", growth)
+        log.warning("본문이 기대보다 짧지만 %d자 늘었습니다. 계속 진행합니다.", growth)
         return True
     return False
+
+
+_WRITE_HTML_JS = """async ({ html, text }) => {
+    const item = new ClipboardItem({
+        'text/html': new Blob([html], { type: 'text/html' }),
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+    });
+    await navigator.clipboard.write([item]);
+}"""
+
+
+def _editor_image_count(frame) -> int:
+    """에디터 본문에 들어간 이미지 수."""
+    try:
+        return frame.locator(".se-component.se-image").count()
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _wait_image_count(page, expected: int, seconds: int = 20) -> int:
+    """에디터 이미지 수가 expected가 될 때까지 최대 seconds초 기다린다. 마지막으로 센 수를 돌려준다."""
+    frame = editor_frame(page)
+    count = _editor_image_count(frame)
+    for _ in range(seconds):
+        if count >= expected:
+            break
+        page.wait_for_timeout(1000)
+        count = _editor_image_count(frame)
+    return count
 
 
 def open_publish_panel(page) -> bool:
@@ -1519,6 +1948,10 @@ def process_post(
     title = f"{title_prefix}{post['title']}"
     log.info("처리 시작: %s (폴더 %s)", title, post["folder"])
 
+    # 본문의 이미지를 모두 파일로 만들고 본문을 이미지 기준으로 조각낸다 (에디터를 열기 전에)
+    parts, images = build_post_parts(post["body_html"], post["folder"])
+    log.info("이미지 %d개 추출, 본문 %d조각", len(images), len(parts))
+
     page.goto(
         f"https://blog.naver.com/{blog_id}?Redirect=Write",
         wait_until="domcontentloaded",
@@ -1561,11 +1994,28 @@ def process_post(
         raise RuntimeError("제목 입력 영역을 찾지 못했습니다.")
     log.info("제목 입력 완료")
 
-    # 본문 붙여넣기 (실패 시 타이핑 폴백 없이 중단)
-    if not paste_body(page, post):
+    # 본문 조각 + 이미지를 차례로 넣는다 (실패 시 타이핑 폴백 없이 중단, 처리 완료로 표시하지 않음)
+    # 넣어야 할 이미지 = 사진으로 올린 이미지 + HTML로 붙여넣은 브랜드커넥트 이미지
+    linked_images = sum(len(IMG_TAG_RE.findall(part)) for part in parts)
+    expected_images = len(images) + linked_images
+    try:
+        written = write_body(page, post, parts, images)
+        image_count = _wait_image_count(page, expected_images) if written else 0
+    finally:
+        shutil.rmtree(post_image_dir(post["folder"]), ignore_errors=True)
+    if not written:
         screenshot(page, "paste_fail")
-        raise RuntimeError("본문 붙여넣기에 실패했습니다. (타이핑으로 대체하지 않음)")
-    log.info("본문 붙여넣기 완료")
+        raise RuntimeError("본문/이미지 넣기에 실패했습니다. 발행하지 않고 멈춥니다. (처리 완료로 표시하지 않음)")
+    # 임시저장/발행 전에 에디터 안 이미지 수가 넣어야 할 이미지 수와 같은지 확인한다.
+    log.info("에디터 이미지 %d개 / 넣어야 할 이미지 %d개 (사진 %d + 브랜드커넥트 %d)",
+             image_count, expected_images, len(images), linked_images)
+    if image_count != expected_images:
+        screenshot(page, "image_mismatch")
+        raise RuntimeError(
+            f"에디터 이미지 수({image_count})가 넣어야 할 이미지 수({expected_images})와 다릅니다. "
+            "발행하지 않고 멈춥니다. (처리 완료로 표시하지 않음)"
+        )
+    log.info("본문 넣기 완료")
 
     # 바로 발행 패널을 열지 않고, 본문을 천천히 한 번 훑어본다.
     review_body_slowly(page)
@@ -1943,7 +2393,7 @@ def run(
 
                 if publish_delay >= 0 and result.get("reserved_at") and result["published"]:
                     status = "reserved"
-                elif publish_delay >= 0:
+                elif publish_delay >= 0 and (result["published"] or not result["saved"]):
                     status = "published" if result["published"] else "publish_unconfirmed"
                 else:
                     status = "draft_saved" if result["saved"] else "draft_unconfirmed"
@@ -1970,7 +2420,7 @@ def run(
                     log.info("완료: %s (예약 발행: %s)", result["title"], result["reserved_at"].replace("T", " "))
                 elif result["published"]:
                     log.info("완료: %s (발행됨: %s)", result["title"], result["url"])
-                elif publish_delay >= 0:
+                elif publish_delay >= 0 and not result["saved"]:
                     log.info("완료: %s (발행 확인 안 됨)", result["title"])
                 else:
                     log.info("완료: %s (임시저장 확인: %s)", result["title"], result["saved"])

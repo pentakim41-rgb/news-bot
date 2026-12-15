@@ -8,6 +8,8 @@ naver_runner.py
 - naver_draft.py는 고치지 않고 subprocess로 실행만 한다.
   * 글 넣기: `python naver_draft.py` (깃허브 업로드 성공 후)
   * 로그인: `python naver_draft.py --login`
+  * news-bot을 exe로 실행 중이고 naver-draft-automation/naver_draft.exe가 있으면
+    python 대신 그 exe를 같은 인자로 실행한다 (배포판: 회원 PC에 Python이 없어도 된다).
     naver-draft-automation의 gui.py와 같은 방식이다. 아이디/비밀번호는 명령줄에 넣지 않고,
     표준입력 첫 줄(JSON)로 넘긴다. 직접 로그인해야 할 때는 표준입력에 엔터를 보내
     "로그인 완료"를 알린다.
@@ -27,6 +29,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timedelta, timezone
 
 import requests
@@ -38,6 +41,8 @@ else:
 
 NAVER_DIR = os.path.join(BASE_DIR, "naver-draft-automation")
 SCRIPT_PATH = os.path.join(NAVER_DIR, "naver_draft.py")
+# 배포 zip에 들어 있는 naver_draft.py 실행파일 (naver_draft.spec으로 빌드). 회원 PC에 Python이 없어도 된다.
+EXE_PATH = os.path.join(NAVER_DIR, "naver_draft.exe")
 # naver_draft.py가 실행하는 동안 만드는 잠금 파일. 내용은 그 프로세스 번호다.
 LOCK_PATH = os.path.join(NAVER_DIR, ".run.lock")
 # naver_draft.py --login이 저장하는 아이디와 암호화된 비밀번호 (Windows DPAPI)
@@ -57,16 +62,23 @@ JOB_DRAFT = "draft"
 JOB_LOGIN = "login"
 
 
+def use_exe() -> bool:
+    """news-bot을 exe로 실행 중이고 naver_draft.exe가 있으면 그것을 실행한다.
+    소스(python)로 실행할 때는 예전처럼 항상 python naver_draft.py를 쓴다."""
+    return getattr(sys, "frozen", False) and os.path.isfile(EXE_PATH)
+
+
 def script_exists() -> bool:
-    return os.path.isfile(SCRIPT_PATH)
+    return use_exe() or os.path.isfile(SCRIPT_PATH)
 
 
 def script_display_path() -> str:
     """화면 표시용 경로 (프로그램 폴더 기준)."""
+    path = EXE_PATH if use_exe() else SCRIPT_PATH
     try:
-        return os.path.relpath(SCRIPT_PATH, BASE_DIR)
+        return os.path.relpath(path, BASE_DIR)
     except ValueError:  # 드라이브가 다르면 상대 경로를 만들 수 없다
-        return SCRIPT_PATH
+        return path
 
 
 def saved_credential_info() -> tuple[str, bool]:
@@ -97,6 +109,8 @@ def find_python() -> str | None:
 
 
 def build_command(*args) -> list | None:
+    if use_exe():
+        return [EXE_PATH, *args]
     python = find_python()
     return [python, SCRIPT_PATH, *args] if python else None
 
@@ -164,14 +178,6 @@ def save_naver_config(updates: dict) -> bool:
         os.replace(tmp, NAVER_CONFIG_PATH)
         return True
     except (OSError, ValueError, TypeError):
-        return False
-
-
-def save_publish_delay(value: int) -> bool:
-    """config.json의 publishDelayMinutes만 바꿔 저장한다."""
-    try:
-        return save_naver_config({"publishDelayMinutes": int(value)})
-    except (TypeError, ValueError):
         return False
 
 
@@ -259,9 +265,11 @@ def save_credentials(user_id: str, password: str) -> bool:
         return False
 
 
-def list_today_folders(token: str = "") -> list:
-    """깃허브 글 폴더 중 오늘(한국 시간) 날짜 폴더 이름을 오래된 것부터 돌려준다.
-    날짜는 naver_draft.py와 같이 폴더 이름 앞의 YYYYMMDD_HHMMSS로 판단한다. 실패하면 예외."""
+def list_source_posts(token: str = "") -> list:
+    """글 가져올 저장소(config.json의 repo)의 posts/ 아래 글을 모두 돌려준다. 이름순(= 오래된 순).
+    폴더 글(posts/<폴더>/글.html)과 바로 들어 있는 글 파일(posts/<글>.html) 둘 다 (naver_draft.py와 같은 규칙).
+    이름은 YYYYMMDD_HHMMSS_로 시작해야 한다. 각 항목: {"name", "path", "is_file", "html_path"}.
+    html_path는 글 HTML 파일 경로다 (폴더 글이면 폴더 바로 안의 .html, 못 찾으면 ""). 실패하면 예외."""
     cfg = _load_naver_config()
     prefix = str(cfg.get("postsDir", "posts")).rstrip("/") + "/"
     url = f"https://api.github.com/repos/{cfg['repo']}/git/trees/{cfg.get('branch', 'main')}?recursive=1"
@@ -270,16 +278,92 @@ def list_today_folders(token: str = "") -> list:
         headers["Authorization"] = f"Bearer {token}"
     resp = requests.get(url, headers=headers, timeout=30)
     resp.raise_for_status()
-    today = datetime.now(KST).strftime("%Y%m%d")
-    names = []
-    for item in resp.json().get("tree", []):
+    posts = []
+    folder_html = {}  # 폴더 경로 -> 그 폴더 바로 안의 첫 .html 파일 경로
+    tree = resp.json().get("tree", [])
+    for item in tree:
         path = item.get("path", "")
-        if item.get("type") != "tree" or not path.startswith(prefix):
+        if item.get("type") == "blob" and path.startswith(prefix) and re.search(r"\.html?$", path, re.IGNORECASE):
+            parent = path.rsplit("/", 1)[0]
+            if parent != prefix.rstrip("/"):
+                folder_html.setdefault(parent, path)
+    for item in tree:
+        path = item.get("path", "")
+        kind = item.get("type")
+        if kind not in ("tree", "blob") or not path.startswith(prefix):
             continue
         name = path[len(prefix):]
-        if "/" not in name and re.match(r"^\d{8}_\d{6}_", name) and name.startswith(today):
-            names.append(name)
-    return sorted(names)  # 이름 앞이 날짜_시각이므로 이름순 = 오래된 순
+        if "/" in name:
+            continue
+        if kind == "blob":
+            if not re.search(r"\.html?$", name, re.IGNORECASE):
+                continue
+            name = re.sub(r"\.html?$", "", name, flags=re.IGNORECASE)
+        if re.match(r"^\d{8}_\d{6}_", name):
+            posts.append({"name": name, "path": path, "is_file": kind == "blob",
+                          "html_path": path if kind == "blob" else folder_html.get(path, "")})
+    posts.sort(key=lambda p: p["name"])
+    return posts
+
+
+def list_today_folders(token: str = "") -> list:
+    """글 가져올 저장소의 글 중 오늘(한국 시간) 날짜 글 이름을 오래된 것부터 돌려준다.
+    날짜는 naver_draft.py와 같이 이름 앞의 YYYYMMDD_HHMMSS로 판단한다. 실패하면 예외."""
+    today = datetime.now(KST).strftime("%Y%m%d")
+    return [p["name"] for p in list_source_posts(token) if p["name"].startswith(today)]
+
+
+def source_web_url(path: str) -> str:
+    """글 가져올 저장소의 파일·폴더를 깃허브 웹에서 여는 주소."""
+    cfg = _load_naver_config()
+    kind = "blob" if re.search(r"\.html?$", path, re.IGNORECASE) else "tree"
+    return (f"https://github.com/{cfg['repo']}/{kind}/{cfg.get('branch', 'main')}/"
+            f"{urllib.parse.quote(path)}")
+
+
+def source_preview_url(html_path: str) -> str:
+    """글 가져올 저장소의 HTML 파일을 브라우저에서 화면으로 보는 주소.
+    업로드된 글 탭 '원본 리스트'와 같은 방식(htmlpreview.github.io + raw 주소)이다."""
+    cfg = _load_naver_config()
+    raw = (f"https://raw.githubusercontent.com/{cfg['repo']}/{cfg.get('branch', 'main')}/"
+           f"{urllib.parse.quote(html_path)}")
+    return f"https://htmlpreview.github.io/?{raw}"
+
+
+def source_repo_name() -> str:
+    """글 가져올 저장소 "아이디/저장소"."""
+    return str(_load_naver_config().get("repo", NAVER_DEFAULTS["repo"])).strip()
+
+
+def load_processed() -> dict:
+    """naver_draft.py의 처리 기록(state.json의 processed). {글 이름: 기록}. 못 읽으면 빈 dict."""
+    try:
+        with open(STATE_PATH, encoding="utf-8") as f:
+            state = json.load(f)
+        processed = state.get("processed", {}) if isinstance(state, dict) else {}
+        return processed if isinstance(processed, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+# 처리 기록의 status → 화면 표시
+PROCESSED_STATUS_TEXT = {
+    "published": "발행됨",
+    "reserved": "예약 발행",
+    "publish_unconfirmed": "발행(확인 못 함)",
+    "draft_saved": "임시저장",
+    "draft_unconfirmed": "임시저장(확인 못 함)",
+    "already_published": "이미 발행됨",
+    "already_in_drafts": "이미 임시저장됨",
+    SKIP_STATUS: "건너뜀",
+}
+
+
+def processed_status_text(record) -> str:
+    if not record:
+        return "안 씀"
+    status = record.get("status", "") if isinstance(record, dict) else ""
+    return PROCESSED_STATUS_TEXT.get(status, status or "처리됨")
 
 
 def _title_from_folder(name: str) -> str:

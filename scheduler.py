@@ -235,6 +235,9 @@ class NewsScheduler:
         self.on_cycle_done = on_cycle_done
         self._stop_event = threading.Event()
         self._thread = None
+        # 화면 표시용 상태 (설정 탭 맨 아래 '상태:')
+        self.in_cycle = False        # 지금 글 생성·업로드 사이클을 하는 중인지
+        self.next_run_at = None      # 다음 사이클 시작 시각 (time.time() 값), 대기 중이 아니면 None
 
     def _interval_seconds(self, config: dict) -> int:
         hour = int(config.get("schedule_hour", 0))
@@ -249,6 +252,8 @@ class NewsScheduler:
         while not self._stop_event.is_set():
             config = self.get_config_func()
             uploaded = []
+            self.next_run_at = None
+            self.in_cycle = True
 
             def _on_uploaded(html_path, _uploaded=uploaded):
                 _uploaded.append(html_path)
@@ -271,11 +276,18 @@ class NewsScheduler:
                 except Exception as e:
                     self.log(f"[스케줄러] 사이클 마무리 작업 중 오류 발생: {e}")
 
+            self.in_cycle = False
+            if self._stop_event.is_set():
+                break
             interval_sec = self._interval_seconds(config)
-            self.log(f"[스케줄러] 다음 실행까지 {interval_sec // 60}분 대기합니다.")
+            self.next_run_at = time.time() + interval_sec
+            self.log(f"[스케줄러] 다음 실행까지 {interval_sec // 60}분 대기합니다. "
+                     f"(다음 실행 {time.strftime('%H:%M', time.localtime(self.next_run_at))})")
             # wait()는 stop()이 호출되면 즉시 반환되어 빠르게 종료 가능
             self._stop_event.wait(timeout=interval_sec)
 
+        self.in_cycle = False
+        self.next_run_at = None
         self.log("[스케줄러] 중지되었습니다.")
 
     def start(self):
@@ -296,3 +308,7 @@ class NewsScheduler:
 
     def is_running(self) -> bool:
         return bool(self._thread and self._thread.is_alive())
+
+    def is_stopping(self) -> bool:
+        """중지를 눌렀지만 지금 하던 작업을 마치는 중인지."""
+        return self.is_running() and self._stop_event.is_set()

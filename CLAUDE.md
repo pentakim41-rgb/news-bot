@@ -26,7 +26,9 @@
 
 1. **버전 정하기:** `NAME="news-bot_$(date +%Y%m%d%H%M)"`. `updater.py`의 `APP_VERSION`을 `NAME`으로 바꾼다. 안 맞추면 로그인 창의 업데이트 알림이 잘못 표시된다.
 2. **커밋·푸시·태그:** `git add -A` 후 비밀 패턴 검사 → 커밋 (`$NAME: 요약`) → `git push origin main` → `git tag $NAME` → `git push origin $NAME`.
-3. **빌드:** `python -m PyInstaller --noconfirm "네이트뉴스AI블로그.spec"` → `dist/네이트뉴스AI블로그.exe`.
+3. **빌드 (exe 2개):**
+   - `python -m PyInstaller --noconfirm "네이트뉴스AI블로그.spec"` → `dist/네이트뉴스AI블로그.exe`
+   - `python -m PyInstaller --noconfirm naver_draft.spec` → `dist/naver_draft.exe` (네이버작업 탭용. 시작 파일은 `naver-draft-automation/naver_draft_exe.py`)
    - `build_release.bat`은 사용자 요청으로 수정하지 않는다.
 4. **배포 config 검사:** zip에는 `config_배포용.json`을 `config.json`으로 넣는다. 넣기 전에 확인:
    - `github_login_token`이 Fine-grained(`github_pat_`)인지. Classic(`ghp_`) 토큰이면 **중단하고 사용자에게 알린다** (계정 전체 쓰기 권한이 공개됨).
@@ -34,8 +36,10 @@
    - API 키, 업로드 토큰, `saved_id`/`saved_pw`, `admin_web_*` 값이 비어 있는지.
 5. **zip 만들기:** zip 이름은 `$NAME.zip`이다 (1번에서 정한 이름, zip 만드는 시각이 아님).
    Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\$NAME\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
-   - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`.
-   - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe와 config만 교체한다.
+   - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`, `naver-draft-automation/naver_draft.exe`.
+   - `naver-draft-automation/`에는 `naver_draft.exe`만 넣는다. 개인 정보(`credentials.json`, `login_state.json`, `chrome-profile/`, `state.json`, `config.json`, `logs/`, `tmp_images/`)는 절대 넣지 않는다. `config.json`이 없으면 기본값으로 실행된다.
+   - 메인 exe를 exe로 실행할 때 `naver_draft.exe`가 있으면 그것을 실행하고, 없으면 `python naver_draft.py`로 실행한다 (`naver_runner.use_exe`). 소스로 실행할 때는 항상 python이다.
+   - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe 2개와 config만 교체한다.
    - 결과: 프로젝트 폴더 최상위 `$NAME.zip`. 압축 후 손상 검사와 config 재검사를 한다.
 6. **GitHub 릴리스:** `gh release create $NAME $NAME.zip --title $NAME --notes-file <파일>`. 릴리스 설명에 적는 파일 이름도 같은 이름으로 쓴다.
    - 한글 여러 줄 설명은 `--notes`로 넘기면 깨지므로 반드시 `--notes-file`을 쓴다.
@@ -59,4 +63,5 @@
 ## 여러 PC에서 작업할 때
 - 작업 시작 전 `git pull`.
 - 새 PC에서는 `git clone` 후 `config.json`, `config_배포용.json`, `data/`를 USB 등으로 직접 옮긴다 (git에 없음).
+- Claude 기억 파일은 `claude-memory/`에 있다 (git에 없음, 공개 저장소라 커밋 금지). `~/.claude/projects/d---------news-bot/memory`가 이 폴더로 연결(정션)되어 있다. 새 PC에서는 이 폴더도 옮긴 뒤 `claude-memory/새PC_기억연결.bat`을 한 번 실행한다 (프로젝트 경로는 어디든 된다. 폴더를 옮기면 다시 실행).
 - 환경: `pip install -r requirements.txt pyinstaller`, `python -m playwright install chromium`, `winget install GitHub.cli` 후 `gh auth login`.
