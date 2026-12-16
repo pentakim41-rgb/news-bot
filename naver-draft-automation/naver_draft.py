@@ -64,6 +64,10 @@ DEFAULT_CONFIG = {
     "publishDelayMinutes": -1,
     # 일반 실행 시작 시 0~이 값(분) 사이 무작위 대기 후 확인 시작 (0이면 대기 없음)
     "scheduleJitterMinutes": 4,
+    # 글 1개를 쓰는 데 걸리는 시간(분): 에디터를 연 뒤 발행 창을 열기 전까지를
+    # 이 범위의 무작위 시간에 맞춰 천천히 진행한다 (본문 조각 사이 쉬기 + 천천히 훑어보기)
+    "writeMinMinutes": 3,
+    "writeMaxMinutes": 5,
 }
 
 log = logging.getLogger("naver_draft")
@@ -1331,9 +1335,35 @@ def _pin_body_text_style(html_part: str) -> str:
     )
 
 
-def write_body(page, post: dict, parts: list[str], images: list[dict]) -> bool:
+def write_duration_seconds(cfg: dict) -> float:
+    """글 1개를 쓰는 데 쓸 시간(초): writeMinMinutes~writeMaxMinutes 사이 무작위. 0이면 속도를 늦추지 않는다."""
+    try:
+        low = float(cfg.get("writeMinMinutes", 3))
+        high = float(cfg.get("writeMaxMinutes", 5))
+    except (TypeError, ValueError):
+        low, high = 3.0, 5.0
+    low, high = max(0.0, low), max(0.0, high)
+    if high < low:
+        low, high = high, low
+    return random.uniform(low, high) * 60
+
+
+def _pace_pause(page, pace_until: float | None, gaps_left: int) -> None:
+    """본문 조각 사이에서 쉰다. pace_until(time.monotonic 기준)까지 남은 시간을 남은 틈 수로 나눠 쓴다."""
+    if not pace_until or gaps_left <= 0:
+        return
+    remaining = pace_until - time.monotonic()
+    if remaining <= 0:
+        return
+    wait = remaining if gaps_left == 1 else min(remaining, remaining / gaps_left * random.uniform(0.7, 1.3))
+    page.wait_for_timeout(int(wait * 1000))
+
+
+def write_body(page, post: dict, parts: list[str], images: list[dict],
+               pace_until: float | None = None) -> bool:
     """본문 조각과 이미지를 차례로 넣는다: [조각0] 이미지1 [캡션1][조각1] 이미지2 ... [마지막 조각].
-    본문 전체를 한 번에 붙여넣지 않는다. 이미지 하나라도 실패하면 그 자리에서 멈추고 False."""
+    본문 전체를 한 번에 붙여넣지 않는다. 이미지 하나라도 실패하면 그 자리에서 멈추고 False.
+    pace_until을 주면 그 시각(time.monotonic 기준)까지 조각 사이사이에 나눠 쉬며 천천히 넣는다."""
     try:
         page.context.grant_permissions(
             ["clipboard-read", "clipboard-write"], origin="https://blog.naver.com"
@@ -1349,6 +1379,7 @@ def write_body(page, post: dict, parts: list[str], images: list[dict]) -> bool:
 
     for i, part in enumerate(parts):
         if i > 0:
+            _pace_pause(page, pace_until, len(parts) - i)
             image = images[i - 1]
             if not _upload_image(page, frame, image, i, len(images)):
                 return False
@@ -1653,18 +1684,24 @@ def page_wait_with_log(page, total_seconds: float, reason: str) -> None:
     log.info("%s: 대기가 끝났습니다.", reason)
 
 
-def review_body_slowly(page) -> None:
+def review_body_slowly(page, until: float | None = None) -> None:
     """
     붙여넣은 본문을 20~60초 동안 천천히 스크롤하며 훑어본다.
     발행 패널을 열기 전에 사람이 한 번 확인하는 정도의 속도를 낸다.
+    until(time.monotonic 기준)을 주면 그 시각까지는 계속 훑어본다 (글 쓰는 시간 맞추기).
     """
     total = random.uniform(20, 60)
+    if until:
+        total = max(total, until - time.monotonic())
     log.info("본문을 천천히 확인합니다. (약 %s)", format_duration(total))
     elapsed = 0.0
     while elapsed < total:
         step_wait = min(random.uniform(2, 5), total - elapsed)
         try:
-            if random.random() < 0.7:
+            roll = random.random()
+            if roll < 0.15:
+                page.mouse.wheel(0, -random.randint(200, 500))  # 가끔 위로 다시 올려 본다
+            elif roll < 0.75:
                 page.mouse.wheel(0, random.randint(300, 700))
             else:
                 page.keyboard.press("PageDown")
@@ -1947,10 +1984,26 @@ def process_post(
     blog_id = cfg["blogId"]
     title = f"{title_prefix}{post['title']}"
     log.info("처리 시작: %s (폴더 %s)", title, post["folder"])
+    # 글마다 3~5분씩 걸려 여러 개면 30분을 넘을 수 있다. 잠금 파일 시각을 새로 해
+    # 다른 실행이 '오래된 잠금'으로 보고 같이 돌지 않게 한다.
+    try:
+        if LOCK_PATH.exists():
+            LOCK_PATH.touch()
+    except OSError:
+        pass
 
     # 본문의 이미지를 모두 파일로 만들고 본문을 이미지 기준으로 조각낸다 (에디터를 열기 전에)
     parts, images = build_post_parts(post["body_html"], post["folder"])
     log.info("이미지 %d개 추출, 본문 %d조각", len(images), len(parts))
+
+    # 글 쓰는 시간: 에디터를 연 뒤 발행 창을 열기 전까지를 3~5분(설정)에 맞춘다.
+    # 앞 70%는 본문 조각 사이에 나눠 쉬고, 나머지는 본문을 천천히 훑어보며 채운다.
+    write_seconds = write_duration_seconds(cfg)
+    write_started = time.monotonic()
+    pace_until = write_started + write_seconds * 0.7 if write_seconds > 0 else None
+    review_until = write_started + write_seconds if write_seconds > 0 else None
+    if write_seconds > 0:
+        log.info("이 글은 약 %s 동안 천천히 씁니다.", format_duration(write_seconds))
 
     page.goto(
         f"https://blog.naver.com/{blog_id}?Redirect=Write",
@@ -1980,7 +2033,7 @@ def process_post(
             if el is not None:
                 try:
                     el.click(timeout=3000)
-                    page.keyboard.type(title, delay=15)
+                    page.keyboard.type(title, delay=random.randint(80, 180))
                     title_done = True
                     break
                 except Exception:  # noqa: BLE001
@@ -1999,7 +2052,7 @@ def process_post(
     linked_images = sum(len(IMG_TAG_RE.findall(part)) for part in parts)
     expected_images = len(images) + linked_images
     try:
-        written = write_body(page, post, parts, images)
+        written = write_body(page, post, parts, images, pace_until=pace_until)
         image_count = _wait_image_count(page, expected_images) if written else 0
     finally:
         shutil.rmtree(post_image_dir(post["folder"]), ignore_errors=True)
@@ -2018,7 +2071,9 @@ def process_post(
     log.info("본문 넣기 완료")
 
     # 바로 발행 패널을 열지 않고, 본문을 천천히 한 번 훑어본다.
-    review_body_slowly(page)
+    review_body_slowly(page, until=review_until)
+    if write_seconds > 0:
+        log.info("글 쓰기에 %s 걸렸습니다.", format_duration(time.monotonic() - write_started))
 
     # 발행 패널을 한 번 열고 카테고리/태그 설정 (실패해도 다음 단계는 진행)
     settings = {"category": False, "tags": 0}
