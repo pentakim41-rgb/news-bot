@@ -46,6 +46,7 @@ CONFIG_PATH = BASE_DIR / "config.json"
 STATE_PATH = BASE_DIR / "state.json"
 LOGIN_STATE_PATH = BASE_DIR / "login_state.json"
 CREDENTIALS_PATH = BASE_DIR / "credentials.json"
+LOGIN_ACCOUNT_PATH = BASE_DIR / "login_account.json"  # 지금 크롬에 로그인된 네이버 아이디 (계정 바꿈 확인용)
 LOCK_PATH = BASE_DIR / ".run.lock"
 LOG_DIR = BASE_DIR / "logs"
 KST = timezone(timedelta(hours=9))
@@ -509,13 +510,19 @@ def _is_linked_url_image(src: str, html_before: str) -> bool:
     return bool(re.match(r"^https?://", src, re.IGNORECASE)) and bool(_open_anchor_tags(html_before))
 
 
+def _ascii_url(url: str) -> str:
+    """주소 속 한글·공백만 퍼센트 인코딩한다. 이미 인코딩된 %xx와 주소 기호는 그대로 둔다.
+    (깃허브 이미지 주소에는 글 폴더 이름의 한글이 그대로 들어 있다)"""
+    return urllib.parse.quote(url, safe="!#$%&'()*+,/:;=?@[]~")
+
+
 def _image_bytes(src: str) -> tuple[bytes, str] | None:
     """img src를 (바이트, 형식)으로. data:image는 디코딩, http(s)는 내려받는다. 못 쓰는 src는 None."""
     m = DATA_URI_RE.match(src)
     if m:
         return base64.b64decode(re.sub(r"\s+", "", m.group(2))), m.group(1).lower()
     if re.match(r"^https?://", src, re.IGNORECASE):
-        req = urllib.request.Request(src, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(_ascii_url(src), headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=30) as resp:
             ctype = resp.headers.get_content_type()
             data = resp.read()
@@ -596,7 +603,7 @@ BRAND_IMAGE_TYPE = "m320"
 
 def _url_ok(url: str) -> bool:
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        req = urllib.request.Request(_ascii_url(url), headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=10) as resp:
             return resp.status == 200 and resp.headers.get_content_type().startswith("image/")
     except Exception:  # noqa: BLE001
@@ -846,6 +853,60 @@ def restore_login_state(context) -> None:
         log.warning("로그인 상태 복원 실패: %s", e)
 
 
+def load_login_account() -> str:
+    """지금 크롬 프로필에 로그인된 네이버 아이디. 모르면 ""."""
+    try:
+        with open(LOGIN_ACCOUNT_PATH, encoding="utf-8") as f:
+            return str(json.load(f).get("user_id", "")).strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def save_login_account(user_id: str) -> None:
+    """로그인에 성공한 아이디를 적어 둔다. 아이디를 모르면(직접 로그인) 기록을 지운다."""
+    user_id = (user_id or "").strip()
+    try:
+        if not user_id:
+            LOGIN_ACCOUNT_PATH.unlink(missing_ok=True)
+            return
+        with open(LOGIN_ACCOUNT_PATH, "w", encoding="utf-8") as f:
+            json.dump({"user_id": user_id}, f, ensure_ascii=False)
+    except OSError as e:
+        log.warning("로그인 아이디 기록 실패: %s", e)
+
+
+def switch_account_if_needed(context, page, want_id: str, when_unknown: bool) -> bool:
+    """크롬에 로그인된 계정이 want_id와 다르면 로그아웃하고 로그인 쿠키를 지운다.
+    로그인된 계정을 모를 때(기록 없음)는 when_unknown이 True일 때만 로그아웃한다.
+    반환: 로그아웃했으면 True."""
+    want_id = (want_id or "").strip()
+    current = load_login_account()
+    if not want_id or current.lower() == want_id.lower():
+        return False
+    if not current and not when_unknown:
+        return False
+    log.info(
+        "로그인된 계정(%s)과 사용할 아이디(%s)가 달라 로그아웃 후 다시 로그인합니다.",
+        mask_user_id(current) if current else "알 수 없음",
+        mask_user_id(want_id),
+    )
+    try:
+        page.goto("https://nid.naver.com/nidlogin.logout", wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(1000)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        context.clear_cookies()
+    except Exception as e:  # noqa: BLE001
+        log.warning("쿠키 삭제 실패: %s", e)
+    try:
+        LOGIN_STATE_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+    save_login_account("")
+    return True
+
+
 def login_challenge_present(page) -> bool:
     """로그인 화면에서 CAPTCHA/보안 확인이 떠 있는지 확인한다.
 
@@ -928,6 +989,29 @@ def _visit_naver_main_before_login(page) -> None:
     """로그인 페이지로 바로 가지 않고 네이버 메인을 먼저 거친다."""
     page.goto("https://www.naver.com", wait_until="domcontentloaded", timeout=60000)
     _human_pause(page, 1000, 2000)
+
+
+def _show_id_password_form(page) -> None:
+    """로그인 화면이 QR 로그인으로 떠 있으면 '아이디·비밀번호 로그인'을 눌러 입력 화면으로 바꾼다.
+    네이버는 로그아웃 뒤나 QR로 로그인한 적이 있으면 QR 화면을 먼저 보여 준다."""
+    if find_visible(page, "#id", timeout_ms=1500) is not None:
+        return
+    for selector in (
+        "a:has-text('비밀번호 로그인')",
+        "button:has-text('비밀번호 로그인')",
+        "a:has-text('ID 로그인')",
+        "a:has-text('아이디 로그인')",
+    ):
+        el = find_visible(page, selector, timeout_ms=1000)
+        if el is None:
+            continue
+        try:
+            log.info("QR 로그인 화면이 떠서 '아이디·비밀번호 로그인'으로 바꿉니다.")
+            _human_click(page, el, timeout_ms=3000)
+            _human_pause(page, 800, 1500)
+            return
+        except Exception:  # noqa: BLE001
+            continue
 
 
 def _visit_blog_home_after_login(page, blog_id: str) -> None:
@@ -1014,6 +1098,8 @@ def attempt_auto_login(
         )
         # 페이지가 뜨자마자 입력하지 않고 잠깐 기다린다.
         _human_pause(page, 1000, 2000)
+        # QR 로그인 화면이 떠 있으면 사람처럼 '아이디·비밀번호 로그인'을 눌러 넘어간다.
+        _show_id_password_form(page)
 
         id_input = None
         for selector in ("#id", "input[name='id']", "input[placeholder*='아이디']"):
@@ -2197,10 +2283,12 @@ def run_login(cfg: dict) -> int:
         print("저장이 켜져 있어, 로그인에 성공하면 비밀번호를 Windows 계정으로 암호화해 저장합니다.")
     print("=" * 60)
 
-    def finish_success(context) -> int:
+    def finish_success(context, account: str | None = None) -> int:
+        """account: 로그인된 아이디. None이면 이번에 쓴 아이디(use_id)."""
         if save_flag and entered_new_password:
             save_credentials(entered_id, entered_password)
         save_login_state(context)
+        save_login_account(use_id if account is None else account)
         context.close()
         return 0
 
@@ -2225,11 +2313,16 @@ def run_login(cfg: dict) -> int:
         context = launch_context(p, cfg)
         page = context.pages[0] if context.pages else context.new_page()
         restore_login_state(context)
+        # 아이디를 바꿨으면 예전 계정 로그인을 지우고 새 아이디로 로그인한다.
+        # 어느 계정인지 기록이 없을 때는(이 기능 전에 로그인한 경우) 비밀번호가 있어 자동 로그인할 수
+        # 있을 때만 한 번 다시 로그인한다.
+        switch_account_if_needed(context, page, use_id, when_unknown=bool(use_id and use_password))
         already = is_logged_in(context, page)
 
         if already and "NID_AUT" in cookie_names(context):
             print("이미 로그인되어 있습니다. 그대로 사용하시면 됩니다.")
-            return finish_success(context)
+            # 다시 로그인하지 않았으므로 어느 계정인지에 대한 기록은 그대로 둔다.
+            return finish_success(context, account=load_login_account())
 
         if already:
             # 세션 쿠키만 있으면 창을 닫을 때 로그인이 풀린다.
@@ -2386,6 +2479,11 @@ def run(
             page = context.pages[0] if context.pages else context.new_page()
             page.on("dialog", lambda d: d.accept())
             restore_login_state(context)
+            # 저장된 아이디가 지금 로그인된 계정과 다르면(아이디를 바꿔 저장한 경우) 로그아웃해서
+            # 아래에서 저장된 아이디로 다시 로그인하게 한다. 어느 계정인지 모르면 그대로 쓴다.
+            saved_for_switch = load_credentials()
+            if saved_for_switch is not None:
+                switch_account_if_needed(context, page, saved_for_switch[0], when_unknown=False)
             if not is_logged_in(context, page):
                 # 저장된 자격증명이 있으면 자동 로그인을 한 번만 시도한다.
                 saved = load_credentials()
@@ -2401,6 +2499,7 @@ def run(
                     log.error("자동 로그인에 실패했습니다. UI의 2번 네이버 로그인을 다시 실행해 주세요.")
                     return 1
                 save_login_state(context)
+                save_login_account(saved[0])
 
             # 임시저장 목록 제목 대조 (일반 모드에서만, 방어적)
             draft_titles: set[str] = set()

@@ -201,6 +201,19 @@ def load_source_repo() -> tuple[str, str]:
     return owner.strip(), repo.strip()
 
 
+_BLOG_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,30}$")
+
+
+def is_valid_blog_id(blog_id: str) -> bool:
+    """네이버 블로그 아이디(blog.naver.com/ 뒤)에 쓸 수 있는 글자인지."""
+    return bool(_BLOG_ID_RE.match(blog_id or ""))
+
+
+def load_blog_id() -> str:
+    """naver_draft.py가 글을 쓰는 블로그 아이디(config.json의 blogId). 없으면 naver_draft.py 기본값."""
+    return str(_load_naver_config().get("blogId", "makeccm")).strip()
+
+
 def save_source_repo(owner: str, repo: str) -> bool:
     """글을 가져올 깃허브 저장소를 config.json의 repo에 "아이디/저장소"로 저장한다."""
     return save_naver_config({"repo": f"{owner.strip()}/{repo.strip()}"})

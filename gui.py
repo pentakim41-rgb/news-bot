@@ -1036,18 +1036,32 @@ class MainApp(tk.Tk):
 
         id_row = ttk.Frame(login_box)
         id_row.pack(fill="x", pady=2)
-        ttk.Label(id_row, text="아이디", width=8).pack(side="left")
+        ttk.Label(id_row, text="아이디", width=12).pack(side="left")
         self.naver_id_var = tk.StringVar(value=saved_id)
         self.naver_id_entry = ttk.Entry(id_row, textvariable=self.naver_id_var)
         self.naver_id_entry.pack(side="left", fill="x", expand=True)
 
         pw_row = ttk.Frame(login_box)
         pw_row.pack(fill="x", pady=2)
-        ttk.Label(pw_row, text="비밀번호", width=8).pack(side="left")
+        ttk.Label(pw_row, text="비밀번호", width=12).pack(side="left")
         # 비밀번호는 화면 변수에만 잠깐 두고 config.json에는 저장하지 않는다.
         self.naver_pw_var = tk.StringVar()
         self.naver_pw_entry = ttk.Entry(pw_row, textvariable=self.naver_pw_var, show="*")
         self.naver_pw_entry.pack(side="left", fill="x", expand=True)
+
+        # 글을 쓸 블로그 — naver-draft-automation/config.json의 blogId. [설정 저장]을 눌러야 저장된다.
+        blog_row = ttk.Frame(login_box)
+        blog_row.pack(fill="x", pady=2)
+        ttk.Label(blog_row, text="블로그 아이디", width=12).pack(side="left")
+        self.naver_blog_id_var = tk.StringVar(value=naver_runner.load_blog_id())
+        ttk.Entry(blog_row, textvariable=self.naver_blog_id_var).pack(side="left", fill="x", expand=True)
+        ttk.Label(
+            login_box,
+            text="글을 쓸 블로그 주소 blog.naver.com/ 뒤의 아이디입니다.\n"
+                 "보통 로그인 아이디와 같습니다. [설정 저장]을 눌러야 적용됩니다.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w")
 
         # 기본은 켬: 저장해 두어야 로그인이 풀렸을 때 naver_draft.py가 스스로 다시 로그인한다.
         self.naver_save_cred_var = tk.BooleanVar(value=True)
@@ -1422,7 +1436,7 @@ class MainApp(tk.Tk):
 
     def _on_naver_save_clicked(self):
         """네이버작업 탭의 설정을 한 번에 저장하고 적용한다. 이 버튼을 누르기 전에는 화면에서 바꿔도 적용되지 않는다.
-        - 글 가져올 저장소, 발행 옵션 → naver-draft-automation/config.json
+        - 글 가져올 저장소, 발행 옵션, 블로그 아이디 → naver-draft-automation/config.json
         - 글 쓰는 방법, 확인 간격, 한번 실행시 글쓰는 수, 탭 바탕색 → config.json(news-bot)
         - 아이디/비밀번호 → naver-draft-automation/credentials.json (비밀번호를 넣었고 '저장'이 켜져 있을 때만,
           naver_draft.py --login과 같은 방식으로 암호화)"""
@@ -1434,6 +1448,13 @@ class MainApp(tk.Tk):
         if not naver_runner.is_valid_repo(repo):
             messagebox.showwarning("확인", "저장소 이름을 올바르게 입력해주세요.\n(영문, 숫자, - _ . 만 쓸 수 있습니다)")
             return
+
+        blog_id = self.naver_blog_id_var.get().strip()
+        if not naver_runner.is_valid_blog_id(blog_id):
+            messagebox.showwarning("확인", "블로그 아이디를 올바르게 입력해주세요.\n"
+                                           "(blog.naver.com/ 뒤의 영문, 숫자, - _ 만 씁니다)")
+            return
+        self.naver_blog_id_var.set(blog_id)
 
         user_id = self.naver_id_var.get().strip()
         password = self.naver_pw_var.get()
@@ -1453,12 +1474,14 @@ class MainApp(tk.Tk):
         failed = []
         done = []
         delay = self._current_naver_publish_delay()
-        if naver_runner.save_naver_config({"repo": f"{owner}/{repo}", "publishDelayMinutes": int(delay)}):
+        if naver_runner.save_naver_config({"repo": f"{owner}/{repo}", "publishDelayMinutes": int(delay),
+                                           "blogId": blog_id}):
             done.append(f"글 가져올 저장소: {owner}/{repo}")
+            done.append(f"블로그 아이디: {blog_id} (blog.naver.com/{blog_id})")
             names = {-1: "임시저장", 0: "즉시발행"}
             done.append(f"발행 옵션: {names.get(delay, f'예약저장 {delay}분')}")
         else:
-            failed.append(f"저장소·발행 옵션 ({naver_runner.NAVER_CONFIG_PATH})")
+            failed.append(f"저장소·발행 옵션·블로그 아이디 ({naver_runner.NAVER_CONFIG_PATH})")
 
         # 글 쓰는 방법, 확인 간격, 한번 실행시 글쓰는 수
         before = (self.naver_write_mode, self.naver_check_minutes)

@@ -37,7 +37,7 @@
 5. **zip 만들기:** zip 이름은 `$NAME.zip`이다 (1번에서 정한 이름, zip 만드는 시각이 아님).
    Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\$NAME\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
    - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`, `naver-draft-automation/naver_draft.exe`.
-   - `naver-draft-automation/`에는 `naver_draft.exe`만 넣는다. 개인 정보(`credentials.json`, `login_state.json`, `chrome-profile/`, `state.json`, `config.json`, `logs/`, `tmp_images/`)는 절대 넣지 않는다. `config.json`이 없으면 기본값으로 실행된다.
+   - `naver-draft-automation/`에는 `naver_draft.exe`만 넣는다. 개인 정보(`credentials.json`, `login_state.json`, `login_account.json`, `chrome-profile/`, `state.json`, `config.json`, `logs/`, `tmp_images/`)는 절대 넣지 않는다. `config.json`이 없으면 기본값으로 실행된다.
    - 메인 exe를 exe로 실행할 때 `naver_draft.exe`가 있으면 그것을 실행하고, 없으면 `python naver_draft.py`로 실행한다 (`naver_runner.use_exe`). 소스로 실행할 때는 항상 python이다.
    - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe 2개와 config만 교체한다.
    - 결과: 프로젝트 폴더 최상위 `$NAME.zip`. 압축 후 손상 검사와 config 재검사를 한다.
