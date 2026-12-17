@@ -357,7 +357,7 @@ BRAND_LINK_CSS = """
   body.theme-magazine .brand-disclaimer,
   body.theme-premium .brand-disclaimer,
   body.theme-minimal .brand-disclaimer {
-    font-size: 10pt; color: #888; margin: 0 0 18px;
+    font-size: 10pt; color: #888; margin: 18px 0 0;
     line-height: 1.5; text-align: center !important;
   }
   .brand-og-card {
@@ -404,7 +404,7 @@ def _brand_disclaimer_html() -> str:
     return (
         f'<p align="center" class="brand-disclaimer" '
         f'style="text-align:center;font-size:10pt;color:#888;'
-        f'margin:0 0 18px;line-height:1.5;">{text}</p>'
+        f'margin:18px 0 0;line-height:1.5;">{text}</p>'
     )
 
 
@@ -661,7 +661,6 @@ def build_html(generated: dict, image_path: str,
 </style>
 </head>
 <body class="{assets["body_class"]}">
-{brand_disclaimer_html}
 {assets["badge_html"]}
 {assets["head_open"]}
 <h1>{html_lib.escape(title)}</h1>
@@ -672,6 +671,7 @@ def build_html(generated: dict, image_path: str,
 <div class="tags">
 {hashtags_html}
 </div>
+{brand_disclaimer_html}
 </body>
 </html>
 """
