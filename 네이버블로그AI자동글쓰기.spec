@@ -78,7 +78,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='네이트뉴스AI블로그',
+    name='네이버블로그AI자동글쓰기',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

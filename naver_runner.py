@@ -217,6 +217,16 @@ def read_naver_config_file() -> dict:
         return {}
 
 
+# 설정 내보내기/불러오기에 넣지 않는 네이버작업 키: 계정별 블로그 아이디.
+# 새 버전에서는 네이버작업 탭에서 직접 입력한다 (네이버 아이디·비밀번호도 내보내지 않는다).
+SETTINGS_EXCLUDED_NAVER_KEYS = frozenset(blog_id_key(slot) for slot in ACCOUNT_SLOTS)
+
+
+def strip_excluded_naver_keys(cfg: dict) -> dict:
+    """설정 내보내기/불러오기용: 블로그 아이디 키를 뺀 사본."""
+    return {k: v for k, v in (cfg or {}).items() if k not in SETTINGS_EXCLUDED_NAVER_KEYS}
+
+
 def load_publish_delay() -> int:
     """naver_draft.py의 발행 방식(config.json의 publishDelayMinutes)을 읽는다.
     -1=임시저장만, 0=즉시 발행, 1 이상=그만큼(분) 뒤 발행. 없거나 읽지 못하면 -1."""

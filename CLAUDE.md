@@ -27,7 +27,7 @@
 1. **버전 정하기:** `NAME="news-bot_$(date +%Y%m%d%H%M)"`. `updater.py`의 `APP_VERSION`을 `NAME`으로 바꾼다. 안 맞추면 로그인 창의 업데이트 알림이 잘못 표시된다.
 2. **커밋·푸시·태그:** `git add -A` 후 비밀 패턴 검사 → 커밋 (`$NAME: 요약`) → `git push origin main` → `git tag $NAME` → `git push origin $NAME`.
 3. **빌드 (exe 2개):**
-   - `python -m PyInstaller --noconfirm "네이트뉴스AI블로그.spec"` → `dist/네이트뉴스AI블로그.exe`
+   - `python -m PyInstaller --noconfirm "네이버블로그AI자동글쓰기.spec"` → `dist/네이버블로그AI자동글쓰기.exe`
    - `python -m PyInstaller --noconfirm naver_draft.spec` → `dist/naver_draft.exe` (네이버작업 탭용. 시작 파일은 `naver-draft-automation/naver_draft_exe.py`)
    - `build_release.bat`은 사용자 요청으로 수정하지 않는다.
 4. **배포 config 검사:** zip에는 `config_배포용.json`을 `config.json`으로 넣는다. 넣기 전에 확인:
@@ -39,7 +39,7 @@
    - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`, `naver-draft-automation/naver_draft.exe`.
    - `naver-draft-automation/`에는 `naver_draft.exe`만 넣는다. 개인 정보(`credentials.json`, `login_state.json`, `login_account.json`, `chrome-profile/`, 2·3번 계정용 `credentials_2.json`·`login_state_2.json`·`login_account_2.json`·`chrome-profile-2/` 등, `account_turn.json`, `state.json`, `config.json`, `logs/`, `tmp_images/`)는 절대 넣지 않는다. `config.json`이 없으면 기본값으로 실행된다.
    - 메인 exe를 exe로 실행할 때 `naver_draft.exe`가 있으면 그것을 실행하고, 없으면 `python naver_draft.py`로 실행한다 (`naver_runner.use_exe`). 소스로 실행할 때는 항상 python이다.
-   - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe 2개와 config만 교체한다.
+   - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe 2개와 config만 교체한다. 예전 이름의 메인 exe(`네이트뉴스AI블로그.exe`, 202612202120까지 쓰던 이름)가 남아 있으면 지운다.
    - 결과: 프로젝트 폴더 최상위 `$NAME.zip`. 압축 후 손상 검사와 config 재검사를 한다.
 6. **GitHub 릴리스:** `gh release create $NAME $NAME.zip --title $NAME --notes-file <파일>`. 릴리스 설명에 적는 파일 이름도 같은 이름으로 쓴다.
    - 한글 여러 줄 설명은 `--notes`로 넘기면 깨지므로 반드시 `--notes-file`을 쓴다.

@@ -582,7 +582,8 @@ class MainApp(tk.Tk):
             return
         try:
             config_manager.export_user_settings(
-                path, naver_runner.read_naver_config_file(), updater.APP_VERSION,
+                path, naver_runner.strip_excluded_naver_keys(naver_runner.read_naver_config_file()),
+                updater.APP_VERSION,
                 naver_runner.today_processed())
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("내보내기 실패", f"설정 파일을 저장하지 못했습니다.\n{e}")
@@ -614,21 +615,22 @@ class MainApp(tk.Tk):
             return
         try:
             settings, naver_cfg, naver_processed = config_manager.read_user_settings_file(path)
+            naver_cfg = naver_runner.strip_excluded_naver_keys(naver_cfg)  # 예전 파일의 블로그 아이디는 무시
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("불러오기 실패", f"설정 파일을 읽지 못했습니다.\n{e}")
             return
 
         lines = [f"프로그램 설정 {len(settings)}개 (API 키, 깃허브 업로드 등)"]
         if naver_cfg:
-            lines.append(f"네이버작업 설정 (블로그 아이디: {naver_cfg.get('blogId', '-')}, "
-                         f"글 가져올 저장소: {naver_cfg.get('repo', '-')})")
+            lines.append(f"네이버작업 설정 (글 가져올 저장소: {naver_cfg.get('repo', '-')})")
         if naver_processed:
             lines.append(f"오늘 네이버에 쓴 글 기록 {len(naver_processed)}개 (같은 글을 다시 쓰지 않도록)")
         if not messagebox.askyesno(
             "내 설정 불러오기",
             "아래 설정으로 지금 설정을 덮어씁니다.\n\n" + "\n".join(lines) + "\n\n"
             "불러온 뒤 프로그램이 닫힙니다. 다시 실행하면 적용됩니다.\n"
-            "(로그인 DB 설정은 이 버전의 값을 그대로 씁니다. 네이버 로그인은 다시 해 주세요.)\n\n"
+            "(로그인 DB 설정은 이 버전의 값을 그대로 씁니다.\n"
+            " 네이버 아이디·비밀번호·블로그 아이디는 네이버작업 탭에서 다시 입력해 주세요.)\n\n"
             "계속할까요?",
         ):
             return
