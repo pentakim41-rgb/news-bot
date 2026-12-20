@@ -6,48 +6,70 @@ admin_web.py
 계정 목록 조회, 새 계정 추가(메모 기능 포함), 비밀번호 초기화, 계정 삭제 기능을 제공합니다.
 """
 
-from flask import Flask, render_template_string, request, redirect, url_for, flash
-from config_manager import load_config
+from flask import Flask, render_template_string, request, redirect, url_for, flash, session
 from auth_manager import GitHubDB, hash_password, get_github_auth_config
 import hmac
 import secrets
 import threading
+import time
 import webbrowser
 from datetime import datetime
-from functools import wraps
-from flask import Response
 
 app = Flask(__name__)
 # 세션 키는 실행할 때마다 무작위로 만든다 (소스에 고정값을 두지 않음)
 app.secret_key = secrets.token_hex(32)
+# 다른 사이트에서 이 페이지로 오는 요청에는 입장 쿠키를 보내지 않는다 (몰래 계정 삭제 링크를 누르게 하는 것 방지)
+app.config.update(SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_HTTPONLY=True)
+
+# 로그인은 프로그램의 관리자모드 팝업에서 한 번만 한다.
+# 팝업에서 관리자 인증이 되면 start_admin_server()가 한 번만 쓰는 입장권을 만들어 브라우저 주소에 붙인다.
+# 웹페이지는 입장권을 확인한 브라우저(세션)만 들여보내고, 주소만 쳐서 들어오면 막는다.
+TICKET_SECONDS = 120          # 입장권 유효 시간(초). 브라우저가 열리는 동안만 쓰면 된다.
+_tickets = {}                 # 입장권 -> 만료 시각
+_tickets_lock = threading.Lock()
+_server_lock = threading.Lock()
+_server_started = False
 
 
-def _admin_credentials():
-    """관리자 웹 로그인 정보는 config.json(admin_web_user / admin_web_pass)에서 읽는다."""
-    cfg = load_config()
-    return str(cfg.get("admin_web_user", "") or ""), str(cfg.get("admin_web_pass", "") or "")
+def _new_ticket() -> str:
+    ticket = secrets.token_urlsafe(32)
+    now = time.time()
+    with _tickets_lock:
+        for old in [t for t, exp in _tickets.items() if exp < now]:
+            del _tickets[old]
+        _tickets[ticket] = now + TICKET_SECONDS
+    return ticket
 
 
-def check_auth(username, password):
-    user, pw = _admin_credentials()
-    if not user or not pw:  # 설정이 비어 있으면 모든 로그인을 거부
+def _use_ticket(ticket: str) -> bool:
+    """맞는 입장권이면 True. 한 번 쓰면 지운다."""
+    if not ticket:
         return False
-    return hmac.compare_digest(str(username), user) and hmac.compare_digest(str(password), pw)
+    now = time.time()
+    with _tickets_lock:
+        for saved, exp in list(_tickets.items()):
+            if hmac.compare_digest(saved, ticket):
+                del _tickets[saved]
+                return exp >= now
+    return False
 
-def authenticate():
-    return Response(
-        '인증이 필요합니다.', 401,
-        {'WWW-Authenticate': 'Basic realm="Login Required"'}
-    )
 
-def requires_auth(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        auth = request.authorization
-        if not auth or not check_auth(auth.username, auth.password):
-            return authenticate()
-        return f(*args, **kwargs)
-    return decorated
+@app.before_request
+def _require_admin_session():
+    if request.endpoint == "enter" or session.get("admin"):
+        return None
+    return ("프로그램의 [관리자모드]에서 관리자 계정으로 로그인하면 이 페이지가 열립니다.", 403,
+            {"Content-Type": "text/plain; charset=utf-8"})
+
+
+@app.route("/enter")
+def enter():
+    if not _use_ticket(request.args.get("ticket", "")):
+        return ("입장권이 없거나 만료되었습니다. 프로그램의 [관리자모드]에서 다시 로그인하세요.", 403,
+                {"Content-Type": "text/plain; charset=utf-8"})
+    session.clear()
+    session["admin"] = True
+    return redirect(url_for("index"))
 
 HTML_TEMPLATE = """
 <!DOCTYPE html>
@@ -206,10 +228,14 @@ def delete_user(username):
     return redirect(url_for("index"))
 
 def start_admin_server():
-    """백그라운드에서 웹서버를 실행하고 브라우저를 엽니다."""
+    """관리자 인증이 끝난 뒤에만 부른다. 웹서버를 (처음 한 번만) 켜고, 입장권을 붙여 브라우저를 엽니다."""
+    global _server_started
+
     def run():
         app.run(host="127.0.0.1", port=5000, debug=False, use_reloader=False)
 
-    t = threading.Thread(target=run, daemon=True)
-    t.start()
-    webbrowser.open("http://127.0.0.1:5000")
+    with _server_lock:
+        if not _server_started:   # 두 번째부터는 이미 켜진 서버에 입장권만 새로 만든다
+            threading.Thread(target=run, daemon=True).start()
+            _server_started = True
+    webbrowser.open(f"http://127.0.0.1:5000/enter?ticket={_new_ticket()}")

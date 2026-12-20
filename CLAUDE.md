@@ -33,7 +33,7 @@
 4. **배포 config 검사:** zip에는 `config_배포용.json`을 `config.json`으로 넣는다. 넣기 전에 확인:
    - `github_login_token`이 Fine-grained(`github_pat_`)인지. Classic(`ghp_`) 토큰이면 **중단하고 사용자에게 알린다** (계정 전체 쓰기 권한이 공개됨).
    - 읽기 전용인지: `navermake`의 `users.json`에 일부러 틀린 sha(`"0"*40`)로 PUT → **403이면 읽기 전용**(정상), 409/422면 쓰기 권한이 있으므로 중단.
-   - API 키, 업로드 토큰, `saved_id`/`saved_pw`, `admin_web_*` 값이 비어 있는지.
+   - API 키, 업로드 토큰, `saved_id`/`saved_pw` 값이 비어 있는지.
 5. **zip 만들기:** zip 이름은 `$NAME.zip`이다 (1번에서 정한 이름, zip 만드는 시각이 아님).
    Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\$NAME\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
    - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`, `naver-draft-automation/naver_draft.exe`.
@@ -57,7 +57,7 @@
 - 로그인 DB는 `pentakim41-rgb/navermake`의 `users.json`. 일반 로그인은 읽기만 하고, 계정 추가·삭제·비밀번호 변경(관리자 웹)만 쓰기 토큰이 필요하다.
 - 네이버작업 탭 계정은 3개다. 체크한 계정마다 `naver_draft.py`를 차례로 실행하고, 한 글은 한 계정에만 쓴다(처리 기록 `state.json` 공유). 1번은 예전 파일 그대로, 2·3번은 환경변수 `NAVER_ACCOUNT_SLOT`/`NAVER_BLOG_ID`로 `credentials_2.json`, `chrome-profile-2` 등 전용 파일을 쓴다(`naver_draft.apply_account_slot`). 계정당 글 수는 `NAVER_MAX_POSTS`. 체크는 `config.json`의 `naver_accounts_enabled`, 블로그 아이디는 `naver-draft-automation/config.json`의 `blogId`/`blogId_2`/`blogId_3`.
 - `repo_size_monitor.py`: 깃허브 탭 업로드 저장소들과 네이버작업 탭 ①의 저장소 용량을 3일에 한 번(켤 때·업로드 성공 때 마지막 확인 `github_size_checked_at`에서 3일이 지났으면) 확인해 800MB·900MB에서 저장소마다 한 번씩 알린다. 알린 기록은 `config.json`의 `github_size_alerts`. 사용자는 알림을 받으면 새 저장소로 바꾼다.
-- 관리자 웹 로그인 정보는 `config.json`의 `admin_web_user` / `admin_web_pass`에서 읽는다 (비어 있으면 거부).
+- 관리자 웹(`admin_web.py`, 127.0.0.1:5000)은 따로 로그인하지 않는다. 관리자모드 팝업에서 `users.json`의 관리자 계정으로 인증되면 `start_admin_server()`가 한 번만 쓰는 입장권(2분)을 주소에 붙여 브라우저를 열고, 입장권을 확인한 브라우저 세션만 들여보낸다. 주소만 쳐서 들어오면 403. (예전 `admin_web_user`/`admin_web_pass` 설정은 없어졌다)
 
 ## 보안 관련 미해결 사항
 - `users.json`이 공개 저장소(`navermake`)에 있어 아이디 목록과 비밀번호 해시가 공개돼 있다. 비공개 저장소로 이전을 권고 중이다.

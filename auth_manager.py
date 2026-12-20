@@ -68,16 +68,10 @@ class GitHubDB:
             raise Exception("로그인 DB(users.json)를 찾을 수 없습니다. 관리자에게 문의하세요.")
         elif res.status_code == 404:
             # 파일이 없으면 기본 관리자 계정 생성
-            # 소스에 고정 비밀번호를 두지 않는다: 설정값 → 없으면 무작위 생성 후 1회 출력
+            # 소스에 고정 비밀번호를 두지 않는다: 무작위로 만들어 1회 출력
             import secrets
-            try:
-                from config_manager import load_config
-                init_pw = str(load_config().get("admin_web_pass", "") or "")
-            except Exception:
-                init_pw = ""
-            if not init_pw:
-                init_pw = secrets.token_urlsafe(12)
-                print(f"[로그인DB] 기본 관리자(admin) 계정을 새로 만들었습니다. 임시 비밀번호: {init_pw}")
+            init_pw = secrets.token_urlsafe(12)
+            print(f"[로그인DB] 기본 관리자(admin) 계정을 새로 만들었습니다. 임시 비밀번호: {init_pw}")
             init_hash, init_salt = hash_password(init_pw)
             initial_db = {
                 "users": {

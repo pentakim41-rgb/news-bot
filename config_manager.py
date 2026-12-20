@@ -100,9 +100,6 @@ DEFAULT_CONFIG = {
     "auto_shutdown_hours": 1,
     "auto_shutdown_minutes": 0,
     "auto_shutdown_at": 0,
-    # 관리자 웹(127.0.0.1:5000) 로그인 — 비워 두면 관리자 웹 로그인이 거부됨
-    "admin_web_user": "",
-    "admin_web_pass": "",
 }
 
 _GITHUB_TOKEN_KEYS = ("github_login_token", "github_upload_token")
@@ -231,10 +228,9 @@ USER_SETTINGS_FILENAME = "news-bot_내설정.json"
 # 내보내지 않는(불러와도 무시하는) 키.
 # - 로그인 DB(github_login_*)는 관리자가 배포판 config에 넣어 주는 값이라 새 배포판 값을 그대로 쓴다
 #   (예전 토큰이 폐기됐을 수 있다).
-# - 관리자 웹 로그인, 프로그램 로그인 저장값, 예약된 자동종료 시각은 설정 파일에 담지 않는다.
+# - 프로그램 로그인 저장값, 예약된 자동종료 시각은 설정 파일에 담지 않는다.
 USER_SETTINGS_EXCLUDED_KEYS = {
     "github_login_owner", "github_login_repo", "github_login_token",
-    "admin_web_user", "admin_web_pass",
     "saved_id", "saved_pw",
     "auto_shutdown_at",
 }
