@@ -10,6 +10,7 @@ gui.py
 import json
 import os
 import queue
+import re
 import threading
 import time
 import webbrowser
@@ -21,6 +22,8 @@ import config_manager
 import html_builder
 import message_board
 import naver_runner
+import repo_size_monitor
+import updater
 from scheduler import NewsScheduler
 from github_uploader import load_upload_log, save_upload_log
 from tkinter import messagebox
@@ -77,6 +80,7 @@ NAVER_CHECK_MINUTES = [10, 20, 30, 40, 50, 60]
 NAVER_CHECK_DEFAULT = 30
 NAVER_DESC_WRAP = 310  # 네이버작업 탭 ③ 설명 글 줄바꿈 폭(px)
 NAVER_MAX_ARTICLES_LIMIT = 20  # 네이버작업 탭 '한번 실행시 글쓰는 수'의 최댓값
+NAVER_FIXED_ARTICLES = 1  # 네이버작업 탭 '한번 실행시 글쓰는 수'를 이 값으로 고정한다 (칸은 비활성화)
 # 네이버작업 탭 '탭 바탕색'에서 고를 수 있는 색 (이름, 색 코드). 색 코드 ""는 다른 탭과 같은 기본색.
 NAVER_BG_PRESETS = [
     ("기본 (다른 탭과 같음)", ""),
@@ -151,6 +155,9 @@ class MainApp(tk.Tk):
             log=self._naver_log_from_thread,
             # 오늘 깃허브 글 목록을 읽을 때 업로드 토큰을 쓴다 (없으면 토큰 없이 읽는다)
             get_github_token=lambda: config_manager.get_github_upload_config().get("token", ""),
+            # 글을 쓸 계정: 💾 설정 저장으로 저장한 체크와 블로그 아이디만 쓴다 (화면 값은 보지 않는다)
+            get_accounts=lambda: naver_runner.configured_accounts(
+                config_manager.load_config().get("naver_accounts_enabled")),
         )
         # 지금 적용 중인 '네이버에 글 쓰는 방법'과 확인 간격(분). 화면에서 바꿔도 💾 설정 저장을 눌러야 바뀐다.
         self.naver_write_mode = resolve_naver_write_mode(self.config_data)
@@ -161,11 +168,15 @@ class MainApp(tk.Tk):
         # 네이버작업 탭 ▶ 실행으로 켜지고 ■ 실행 중지로 꺼진다. 프로그램을 켜면 항상 꺼진 상태다.
         # 꺼져 있으면 저장소 간격 확인을 하지 않는다. 다른 탭의 버튼은 네이버작업을 켜거나 끄지 않는다.
         self.naver_active = False
+        # 깃허브 확인을 요청한 뒤 그 글쓰기가 끝나기를 기다리는 중이면 True.
+        # 글쓰기 간격은 마지막 글쓰기가 끝난 때부터 센다 (_poll_naver_status가 끝난 것을 보고 타이머를 건다).
+        self._naver_wait_run_end = False
 
         # 저장된 창 크기가 있으면 그 크기로, 없으면 기본값으로 시작
+        # (화면보다 크면 화면 안에 들어오게 줄인다. 배율 125%·150% PC에서 아래 버튼이 잘리는 문제)
         saved_geometry = self.config_data.get("window_geometry", "1200x900")
-        self.geometry(saved_geometry)
-        self.minsize(1000, 900)
+        self.geometry(self._fit_geometry_to_screen(saved_geometry))
+        self.minsize(900, 600)
 
         self._build_layout()
         self._load_values_into_widgets()
@@ -180,9 +191,35 @@ class MainApp(tk.Tk):
         self.after(200, self._poll_log_queue)
         self.after(500, self._poll_naver_status)
         self.after(0, self._poll_shutdown_status)
+        # 깃허브 저장소 용량 확인: 3일에 한 번 (켤 때와 업로드 성공 때, 마지막 확인에서 3일이 지났으면)
+        self._repo_size_checking = False
+        self.after(15000, self._check_repo_sizes)
 
         # 창을 닫을 때 현재 크기를 저장
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _fit_geometry_to_screen(self, geometry: str) -> str:
+        """'가로x세로+X+Y' 창 크기가 화면보다 크거나 창이 화면 밖에 있으면 화면 안으로 맞춘다.
+        글씨·버튼 크기는 바뀌지 않고 창 크기와 위치만 바뀐다."""
+        m = re.match(r"^\s*(\d+)x(\d+)(?:\+(-?\d+)\+(-?\d+))?\s*$", str(geometry))
+        w, h = (int(m.group(1)), int(m.group(2))) if m else (1200, 900)
+
+        # 작업 표시줄(약 48)과 창 제목 줄(약 31)이 들어갈 자리를 뺀다
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        max_w = max(screen_w - 20, 600)
+        max_h = max(screen_h - 90, 400)
+        w, h = min(w, max_w), min(h, max_h)
+
+        if m and m.group(3) is not None:
+            x, y = int(m.group(3)), int(m.group(4))
+        else:
+            x, y = (screen_w - w) // 2, (max_h - h) // 2
+        # 가로는 보조 모니터까지 포함한 전체 화면 안, 세로는 주 모니터 높이 안으로
+        vx, vw = self.winfo_vrootx(), self.winfo_vrootwidth()
+        x = min(max(x, vx), max(vx + vw - w, vx))
+        y = min(max(y, 0), max(max_h - h, 0))
+        return f"{w}x{h}+{x}+{y}"
 
     def _on_close(self):
         """창을 닫을 때 현재 크기를 config에 저장해서 다음 실행 때 복원."""
@@ -398,6 +435,10 @@ class MainApp(tk.Tk):
         ).pack(side="left")
         self.google_menu_combo = ttk.Combobox(google_row, values=GOOGLE_TREND_MENUS, width=15, state="readonly")
         self.google_menu_combo.pack(side="left", padx=(8, 0))
+        # 글을 모으는 구글 트렌드 페이지(실시간 인기, 대한민국, 지난 N시간)를 브라우저로 연다
+        trends_link = ttk.Label(google_row, text="페이지 열기", foreground="blue", cursor="hand2")
+        trends_link.pack(side="left", padx=(8, 0))
+        trends_link.bind("<Button-1>", lambda e: self._open_google_trends_page())
 
         manual_row = ttk.Frame(category_box)
         manual_row.pack(fill="x", anchor="w", pady=2)
@@ -489,6 +530,26 @@ class MainApp(tk.Tk):
             justify="left",
         ).pack(anchor="w", pady=(4, 0))
 
+        # --- 내 설정 파일 (새 버전으로 바꿀 때 설정을 옮긴다) ---
+        backup_box = ttk.LabelFrame(scroll_frame, text="내 설정 파일 (새 버전으로 바꿀 때)", padding=10)
+        backup_box.pack(fill="x", pady=6)
+        backup_btn_row = ttk.Frame(backup_box)
+        backup_btn_row.pack(fill="x")
+        ttk.Button(backup_btn_row, text="📤 내 설정 내보내기",
+                   command=self._on_export_settings_clicked).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(backup_btn_row, text="📥 내 설정 불러오기",
+                   command=self._on_import_settings_clicked).pack(side="left", fill="x", expand=True, padx=(4, 0))
+        ttk.Label(
+            backup_box,
+            text="모든 탭의 설정(API 키, 깃허브, 네이버작업 등)과 오늘 네이버에\n"
+                 "쓴 글 기록을 파일 하나로 저장합니다. 새 버전에서 [불러오기]로\n"
+                 "그 파일을 고르면 다시 입력하지 않아도 되고, 오늘 쓴 글을\n"
+                 "다시 쓰지 않습니다. API 키와 토큰이 들어 있으니\n"
+                 "다른 사람에게 주지 마세요. (네이버 비밀번호는 담지 않습니다)",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w", pady=(6, 0))
+
         # --- 버튼 영의 ---
         btn_box = ttk.Frame(scroll_frame, padding=(0, 12))
         btn_box.pack(fill="x")
@@ -504,6 +565,91 @@ class MainApp(tk.Tk):
 
         self.status_label = ttk.Label(scroll_frame, text="상태: 중지", foreground="#666", justify="left")
         self.status_label.pack(anchor="w", pady=(4, 0))
+
+    # ---------------------------------------------------------- 내 설정 내보내기 / 불러오기
+    def _on_export_settings_clicked(self):
+        """저장된 설정(config.json + naver-draft-automation/config.json)을 파일 하나로 내보낸다.
+        화면에서 바꾸고 아직 💾 저장을 누르지 않은 값은 들어가지 않는다."""
+        path = filedialog.asksaveasfilename(
+            parent=self,
+            title="내 설정 내보내기",
+            initialdir=updater.default_download_dir(),
+            initialfile=config_manager.USER_SETTINGS_FILENAME,
+            defaultextension=".json",
+            filetypes=[("설정 파일", "*.json"), ("모든 파일", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            config_manager.export_user_settings(
+                path, naver_runner.read_naver_config_file(), updater.APP_VERSION,
+                naver_runner.today_processed())
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("내보내기 실패", f"설정 파일을 저장하지 못했습니다.\n{e}")
+            return
+        self._append_log(f"[설정] 내 설정 내보내기 완료 — {path}")
+        messagebox.showinfo(
+            "내보내기 완료",
+            f"설정을 파일로 저장했습니다.\n{path}\n\n"
+            "새 버전에서 ⚙ 설정 탭의 [📥 내 설정 불러오기]로 이 파일을 고르세요.\n"
+            "※ 💾 저장 버튼을 누른 설정만 들어 있습니다.\n"
+            "※ API 키와 토큰이 들어 있으니 다른 사람에게 주지 마세요.",
+        )
+
+    def _on_import_settings_clicked(self):
+        """내보낸 설정 파일을 불러와 config.json과 naver-draft-automation/config.json에 덮어쓴다.
+        화면의 값과 섞이지 않도록 불러온 뒤 프로그램을 닫고, 다시 실행하면 적용된다."""
+        if self.scheduler.is_running() or self.naver_runner.is_running():
+            messagebox.showwarning(
+                "확인", "실행 중인 작업이 있습니다.\n"
+                        "■ 실행 중지(설정 탭, 네이버작업 탭)로 모두 멈춘 뒤 불러와 주세요.")
+            return
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="내 설정 불러오기",
+            initialdir=updater.default_download_dir(),
+            filetypes=[("설정 파일", "*.json"), ("모든 파일", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            settings, naver_cfg, naver_processed = config_manager.read_user_settings_file(path)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("불러오기 실패", f"설정 파일을 읽지 못했습니다.\n{e}")
+            return
+
+        lines = [f"프로그램 설정 {len(settings)}개 (API 키, 깃허브 업로드 등)"]
+        if naver_cfg:
+            lines.append(f"네이버작업 설정 (블로그 아이디: {naver_cfg.get('blogId', '-')}, "
+                         f"글 가져올 저장소: {naver_cfg.get('repo', '-')})")
+        if naver_processed:
+            lines.append(f"오늘 네이버에 쓴 글 기록 {len(naver_processed)}개 (같은 글을 다시 쓰지 않도록)")
+        if not messagebox.askyesno(
+            "내 설정 불러오기",
+            "아래 설정으로 지금 설정을 덮어씁니다.\n\n" + "\n".join(lines) + "\n\n"
+            "불러온 뒤 프로그램이 닫힙니다. 다시 실행하면 적용됩니다.\n"
+            "(로그인 DB 설정은 이 버전의 값을 그대로 씁니다. 네이버 로그인은 다시 해 주세요.)\n\n"
+            "계속할까요?",
+        ):
+            return
+
+        try:
+            config_manager.apply_user_settings(settings)
+        except Exception as e:  # noqa: BLE001
+            messagebox.showerror("불러오기 실패", f"프로그램 설정을 저장하지 못했습니다.\n{e}")
+            return
+        naver_failed = []
+        if naver_cfg and not naver_runner.save_naver_config(naver_cfg):
+            naver_failed.append(f"네이버작업 설정 ({naver_runner.NAVER_CONFIG_PATH})")
+        if naver_processed and not naver_runner.merge_processed(naver_processed):
+            naver_failed.append(f"네이버에 쓴 글 기록 ({naver_runner.STATE_PATH})")
+
+        message = "설정을 불러왔습니다.\n프로그램을 닫습니다. 다시 실행해 주세요."
+        if naver_failed:
+            message = ("프로그램 설정은 불러왔지만 아래 항목은 저장하지 못했습니다.\n"
+                       + "\n".join(naver_failed) + "\n\n프로그램을 닫습니다. 다시 실행해 주세요.")
+        messagebox.showinfo("불러오기 완료", message)
+        self.destroy()  # 화면에 남은 예전 값이 다른 💾 저장으로 다시 저장되지 않도록 바로 닫는다
 
     # ---------------------------------------------------------- 컴퓨터 자동종료
     def _read_shutdown_time(self):
@@ -815,8 +961,20 @@ class MainApp(tk.Tk):
         """네이버작업 탭 ①의 저장소에서 글 목록을 다시 받아온다 (네트워크는 별도 스레드에서)."""
         if self._external_loading:
             return
-        self._external_loading = True
         repo = naver_runner.source_repo_name()
+        if not repo:
+            # 저장소를 저장한 적이 없다 (배포판 첫 실행). 관리자 저장소 글을 보여 주지 않는다.
+            self.external_posts = []
+            self.external_repo = ""
+            for row in self.external_tree.get_children():
+                self.external_tree.delete(row)
+            self.external_row_map = {}
+            self.external_info_label.config(
+                text="네이버작업 탭에서 글 가져올 저장소(본인 깃허브)를 넣고 💾 설정 저장을 누르면\n"
+                     "그 저장소의 글이 여기에 보입니다.",
+                foreground="#666")
+            return
+        self._external_loading = True
         self.external_refresh_button.state(["disabled"])
         self.external_info_label.config(text=f"{repo} 에서 글 목록을 불러오는 중…", foreground="#666")
         token = config_manager.get_github_upload_config().get("token", "")
@@ -1007,6 +1165,11 @@ class MainApp(tk.Tk):
             justify="left",
         ).pack(anchor="w", pady=(0, 6))
         source_owner, source_repo = naver_runner.load_source_repo()
+        if not source_owner and not source_repo:
+            # 아직 저장한 적이 없으면 깃허브 탭의 본인 업로드 저장소를 미리 넣어 둔다 (💾 설정 저장을 눌러야 적용)
+            upload_cfg = config_manager.get_github_upload_config()
+            source_owner = upload_cfg.get("owner", "")
+            source_repo = (upload_cfg.get("repos") or [""])[0]
         owner_row = ttk.Frame(source_box)
         owner_row.pack(fill="x", pady=2)
         ttk.Label(owner_row, text="깃허브 아이디", width=12).pack(side="left")
@@ -1022,63 +1185,76 @@ class MainApp(tk.Tk):
         self._refresh_naver_source_label()
 
 
-        # ② 네이버 로그인 — naver_draft.py --login 실행 (naver-draft-automation의 시작하기.bat과 같은 방식)
-        saved_id, _has_saved_password = naver_runner.saved_credential_info()
-        login_box = ttk.LabelFrame(box, text="② 네이버 로그인", padding=10)
+        # ② 네이버 계정 (3개) — 계정마다 아이디·비밀번호·블로그 아이디를 한 그룹으로 묶고,
+        # 그룹 제목 자리의 체크박스로 글을 쓸 계정을 고른다. 체크·블로그 아이디는 💾 설정 저장을 눌러야 적용된다.
+        # 계정마다 크롬 프로필이 따로라서(2번은 chrome-profile-2 등) 계정을 바꿀 때 다시 로그인하지 않는다.
+        login_box = ttk.LabelFrame(box, text="② 네이버 계정 (체크한 계정에만 글쓰기)", padding=10)
         login_box.pack(fill="x", pady=6)
         ttk.Label(
             login_box,
-            text="처음 한 번, 또는 로그인이 풀렸을 때만 하면 됩니다.\n"
-                 "비밀번호를 비워두면 열리는 크롬에서 직접 로그인합니다.",
+            text="체크한 계정의 블로그에 서로 다른 글을 하나씩 씁니다.\n"
+                 "계정마다 처음 한 번, 또는 로그인이 풀렸을 때만 [로그인]하면 됩니다.\n"
+                 "비밀번호를 비워두면 열리는 크롬에서 직접 로그인합니다.\n"
+                 "블로그 아이디는 blog.naver.com/ 뒤의 아이디입니다.\n"
+                 "체크와 블로그 아이디는 [설정 저장]을 눌러야 적용됩니다.",
             foreground="#666",
             justify="left",
         ).pack(anchor="w", pady=(0, 6))
 
-        id_row = ttk.Frame(login_box)
-        id_row.pack(fill="x", pady=2)
-        ttk.Label(id_row, text="아이디", width=12).pack(side="left")
-        self.naver_id_var = tk.StringVar(value=saved_id)
-        self.naver_id_entry = ttk.Entry(id_row, textvariable=self.naver_id_var)
-        self.naver_id_entry.pack(side="left", fill="x", expand=True)
+        enabled = self._saved_naver_accounts_enabled()
+        self.naver_accounts = {}  # 계정 번호 → 그 그룹의 화면 변수와 위젯
+        for index, slot in enumerate(naver_runner.ACCOUNT_SLOTS):
+            saved_id, _has_saved_password = naver_runner.saved_credential_info(slot)
+            enabled_var = tk.BooleanVar(value=enabled[index])
+            check = ttk.Checkbutton(login_box, text=f"{slot}번 계정에 글쓰기", variable=enabled_var)
+            group = ttk.LabelFrame(login_box, labelwidget=check, padding=8)
+            group.pack(fill="x", pady=4)
 
-        pw_row = ttk.Frame(login_box)
-        pw_row.pack(fill="x", pady=2)
-        ttk.Label(pw_row, text="비밀번호", width=12).pack(side="left")
-        # 비밀번호는 화면 변수에만 잠깐 두고 config.json에는 저장하지 않는다.
-        self.naver_pw_var = tk.StringVar()
-        self.naver_pw_entry = ttk.Entry(pw_row, textvariable=self.naver_pw_var, show="*")
-        self.naver_pw_entry.pack(side="left", fill="x", expand=True)
+            id_row = ttk.Frame(group)
+            id_row.pack(fill="x", pady=2)
+            ttk.Label(id_row, text="아이디", width=12).pack(side="left")
+            id_var = tk.StringVar(value=saved_id)
+            id_entry = ttk.Entry(id_row, textvariable=id_var)
+            id_entry.pack(side="left", fill="x", expand=True)
 
-        # 글을 쓸 블로그 — naver-draft-automation/config.json의 blogId. [설정 저장]을 눌러야 저장된다.
-        blog_row = ttk.Frame(login_box)
-        blog_row.pack(fill="x", pady=2)
-        ttk.Label(blog_row, text="블로그 아이디", width=12).pack(side="left")
-        self.naver_blog_id_var = tk.StringVar(value=naver_runner.load_blog_id())
-        ttk.Entry(blog_row, textvariable=self.naver_blog_id_var).pack(side="left", fill="x", expand=True)
-        ttk.Label(
-            login_box,
-            text="글을 쓸 블로그 주소 blog.naver.com/ 뒤의 아이디입니다.\n"
-                 "보통 로그인 아이디와 같습니다. [설정 저장]을 눌러야 적용됩니다.",
-            foreground="#666",
-            justify="left",
-        ).pack(anchor="w")
+            pw_row = ttk.Frame(group)
+            pw_row.pack(fill="x", pady=2)
+            ttk.Label(pw_row, text="비밀번호", width=12).pack(side="left")
+            # 비밀번호는 화면 변수에만 잠깐 두고 config.json에는 저장하지 않는다.
+            pw_var = tk.StringVar()
+            pw_entry = ttk.Entry(pw_row, textvariable=pw_var, show="*")
+            pw_entry.pack(side="left", fill="x", expand=True)
+
+            # 글을 쓸 블로그 — naver-draft-automation/config.json의 blogId (2번·3번은 blogId_2 등)
+            blog_row = ttk.Frame(group)
+            blog_row.pack(fill="x", pady=2)
+            ttk.Label(blog_row, text="블로그 아이디", width=12).pack(side="left")
+            blog_var = tk.StringVar(value=naver_runner.load_blog_id(slot))
+            ttk.Entry(blog_row, textvariable=blog_var).pack(side="left", fill="x", expand=True)
+
+            bottom_row = ttk.Frame(group)
+            bottom_row.pack(fill="x", pady=(4, 0))
+            login_button = ttk.Button(
+                bottom_row, text="로그인", command=lambda s=slot: self._on_naver_login_clicked(s))
+            login_button.pack(side="right")
+            saved_label = ttk.Label(bottom_row, text="", foreground="#666", justify="left")
+            saved_label.pack(side="left")
+
+            self.naver_accounts[slot] = {
+                "enabled_var": enabled_var, "id_var": id_var, "pw_var": pw_var, "blog_var": blog_var,
+                "id_entry": id_entry, "pw_entry": pw_entry, "login_button": login_button,
+                "saved_label": saved_label,
+            }
 
         # 기본은 켬: 저장해 두어야 로그인이 풀렸을 때 naver_draft.py가 스스로 다시 로그인한다.
         self.naver_save_cred_var = tk.BooleanVar(value=True)
         self.naver_save_cred_check = ttk.Checkbutton(
-            login_box, text="아이디, 비밀번호 저장", variable=self.naver_save_cred_var)
+            login_box, text="아이디, 비밀번호 저장 (모든 계정)", variable=self.naver_save_cred_var)
         self.naver_save_cred_check.pack(anchor="w", pady=(4, 0))
-        self.naver_saved_pw_label = ttk.Label(login_box, text="", foreground="#666", justify="left")
-        self.naver_saved_pw_label.pack(anchor="w")
 
-        login_btn_row = ttk.Frame(login_box)
-        login_btn_row.pack(fill="x", pady=(6, 0))
-        self.naver_login_button = ttk.Button(
-            login_btn_row, text="네이버 로그인", command=self._on_naver_login_clicked)
-        self.naver_login_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.naver_login_done_button = ttk.Button(
-            login_btn_row, text="로그인 완료", command=self._on_naver_login_done_clicked)
-        self.naver_login_done_button.pack(side="left", fill="x", expand=True, padx=(4, 0))
+            login_box, text="로그인 완료", command=self._on_naver_login_done_clicked)
+        self.naver_login_done_button.pack(fill="x", pady=(6, 0))
         ttk.Label(
             login_box,
             text="자동 로그인이 안 되거나 보안 확인이 뜨면, 열린 크롬에서\n"
@@ -1094,7 +1270,7 @@ class MainApp(tk.Tk):
         mode_box.pack(fill="x", pady=6)
         ttk.Label(
             mode_box,
-            text="어느 방법이든 ①의 저장소에서 오늘 글 중 네이버에 안 쓴 글을 가장 최근 것부터 아래 '한번 실행시 글쓰는 수'만큼 씁니다. 더 오래된 안 쓴 글은 쓰지 않고, 한 번 쓴 글은 다시 쓰지 않습니다.",
+            text="어느 방법이든 ①의 저장소에서 오늘 글 중 네이버에 안 쓴 글을 가장 최근 것부터 아래 '한번 실행시 글쓰는 수'(1개 고정)만큼 씁니다. 더 오래된 안 쓴 글은 쓰지 않고, 한 번 쓴 글은 다시 쓰지 않습니다.",
             foreground="#666",
             justify="left",
             wraplength=NAVER_DESC_WRAP + 22,
@@ -1106,7 +1282,8 @@ class MainApp(tk.Tk):
         self.naver_max_articles_spin = ttk.Spinbox(count_row, from_=1, to=NAVER_MAX_ARTICLES_LIMIT, width=5)
         self.naver_max_articles_spin.pack(side="left", padx=(6, 0))
         self.naver_max_articles_spin.set(str(self._saved_naver_max_articles()))
-        ttk.Label(count_row, text="개").pack(side="left", padx=(4, 0))
+        self.naver_max_articles_spin.state(["disabled"])  # 1개로 고정 (NAVER_FIXED_ARTICLES)
+        ttk.Label(count_row, text="개 (고정)").pack(side="left", padx=(4, 0))
         self.naver_mode_var = tk.StringVar(value=self.naver_write_mode)
         desc_pad = (22, 0)  # 라디오 버튼 글자와 줄을 맞춘다
 
@@ -1125,7 +1302,7 @@ class MainApp(tk.Tk):
         self.naver_check_combo.set(f"{self.naver_check_minutes}분")
         ttk.Label(
             mode_box,
-            text="▶ 실행을 누르면 바로 한 번 확인하고, 그 뒤 정한 간격마다 ①의 저장소를 확인해, 안 쓴 글을 '한번 실행시 글쓰는 수'만큼 씁니다. 다른 곳에서 올린 글을 쓸 때 알맞습니다. 프로그램이 켜져 있는 동안만 확인합니다.",
+            text="▶ 실행을 누르면 바로 한 번 확인해 ①의 저장소에서 안 쓴 글을 '한번 실행시 글쓰는 수'만큼 씁니다. 글쓰기가 끝나면 그때부터 정한 간격을 기다렸다가 다시 확인합니다. 다른 곳에서 올린 글을 쓸 때 알맞습니다. 프로그램이 켜져 있는 동안만 확인합니다.",
             foreground="#666",
             justify="left",
             wraplength=NAVER_DESC_WRAP,
@@ -1322,12 +1499,29 @@ class MainApp(tk.Tk):
         return minutes if minutes in NAVER_CHECK_MINUTES else NAVER_CHECK_DEFAULT
 
     def _saved_naver_max_articles(self) -> int:
-        """저장된 네이버작업 탭 '한번 실행시 글쓰는 수' (설정 탭의 같은 이름 칸과는 따로 저장한다)."""
+        """네이버작업 탭 '한번 실행시 글쓰는 수'. 지금은 1개로 고정해 칸을 막아 두었다
+        (예전에 저장한 값은 쓰지 않는다). 다시 고를 수 있게 하려면 저장값을 읽고 칸의 disabled를 푼다."""
+        return NAVER_FIXED_ARTICLES
+
+    @staticmethod
+    def _open_google_trends_page():
+        """설정 탭 구글 트랜드 '페이지 열기': 프로그램이 글을 모으는 구글 트렌드 페이지를 연다
+        (google_trends_scraper.TRENDS_URL, 저장된 google_trend_hours 시간)."""
+        from google_trends_scraper import DEFAULT_HOURS, TRENDS_URL
         try:
-            count = int(config_manager.load_config().get("naver_max_articles_per_run", 1))
+            hours = int(config_manager.load_config().get("google_trend_hours", DEFAULT_HOURS))
         except (TypeError, ValueError):
-            count = 1
-        return min(max(1, count), NAVER_MAX_ARTICLES_LIMIT)
+            hours = DEFAULT_HOURS
+        webbrowser.open(TRENDS_URL.format(geo="KR", hours=hours))
+
+    @staticmethod
+    def _saved_naver_accounts_enabled() -> list:
+        """저장된 계정 1·2·3번 체크 [bool, bool, bool]. 저장한 적이 없으면 1번만 체크."""
+        saved = config_manager.load_config().get("naver_accounts_enabled")
+        if not isinstance(saved, list):
+            saved = [True]
+        return [bool(saved[i]) if i < len(saved) else False
+                for i in range(len(naver_runner.ACCOUNT_SLOTS))]
 
     def _current_naver_max_articles(self):
         """화면 칸에 넣은 '한번 실행시 글쓰는 수'. 숫자가 아니거나 범위를 벗어나면 None."""
@@ -1358,14 +1552,19 @@ class MainApp(tk.Tk):
             return f"{NAVER_MODE_NAMES[NAVER_MODE_INTERVAL]} {self.naver_check_minutes}분"
         return NAVER_MODE_NAMES[self.naver_write_mode]
 
+    def _naver_interval_on(self) -> bool:
+        """▶ 실행으로 켜져 있고 '깃허브 확인후 블로그에 글쓰기 간격'이 적용 중인지."""
+        return self.naver_active and self.naver_write_mode == NAVER_MODE_INTERVAL
+
     def _schedule_naver_check(self):
-        """확인 타이머를 (다시) 건다. 저장해서 적용 중인 방법과 간격을 쓰고, 그때부터 새로 센다.
-        ▶ 실행으로 켜져 있고 '깃허브 확인후 블로그에 글쓰기 간격'이 적용 중일 때만 건다."""
+        """확인 타이머를 (다시) 건다. 저장해서 적용 중인 방법과 간격을 쓰고, 지금부터 새로 센다.
+        ▶ 실행으로 켜져 있고 '깃허브 확인후 블로그에 글쓰기 간격'이 적용 중일 때만 건다.
+        글쓰기가 끝나기를 기다리는 중이면 걸지 않는다 (끝나면 _poll_naver_status가 건다)."""
         if self._naver_check_after_id is not None:
             self.after_cancel(self._naver_check_after_id)
             self._naver_check_after_id = None
-        minutes = (self.naver_check_minutes
-                   if self.naver_active and self.naver_write_mode == NAVER_MODE_INTERVAL else 0)
+        waiting = self._naver_wait_run_end and self.naver_runner.is_running()
+        minutes = self.naver_check_minutes if self._naver_interval_on() and not waiting else 0
         if minutes:
             self._naver_check_next_at = time.time() + minutes * 60
             self._naver_check_after_id = self.after(minutes * 60 * 1000, self._on_naver_check_timer)
@@ -1378,31 +1577,39 @@ class MainApp(tk.Tk):
             self.naver_check_label.config(
                 text=f"다음 확인: {time.strftime('%H:%M', time.localtime(self._naver_check_next_at))}",
                 foreground="#0a6")
+        elif self._naver_wait_run_end and self._naver_interval_on():
+            self.naver_check_label.config(
+                text=f"다음 확인: 지금 글쓰기가 끝난 뒤 {self.naver_check_minutes}분",
+                foreground="#0a6")
         else:
             self.naver_check_label.config(text="", foreground="#666")
 
     def _on_naver_check_timer(self):
-        """확인 간격마다 불린다. 글 목록 확인과 글쓰기는 naver_runner가 별도 스레드에서 한다."""
+        """확인 간격이 지나면 불린다. 글 목록 확인과 글쓰기는 naver_runner가 별도 스레드에서 한다."""
         self._naver_check_after_id = None
-        if not self.naver_active or self.naver_write_mode != NAVER_MODE_INTERVAL:
+        if not self._naver_interval_on():
             return
         self._naver_check_source_now()
-        self._schedule_naver_check()
 
     def _naver_check_source_now(self):
-        """저장소를 지금 한 번 확인해 안 쓴 글을 쓴다 (간격 확인과 ▶ 실행 직후)."""
+        """저장소를 지금 한 번 확인해 안 쓴 글을 쓴다 (간격 확인과 ▶ 실행 직후).
+        다음 확인은 이번 글쓰기가 끝난 때부터 간격을 센다. 이미 다른 작업(로그인, 수동 글쓰기 등)이
+        실행 중이면 이번 확인은 건너뛰고, 그 작업이 끝난 때부터 간격을 센다."""
         minutes = self.naver_check_minutes
         if not naver_runner.script_exists():
             self._append_naver_log("[네이버작업] 저장소 확인: 실행 파일이 없어 건너뜁니다.")
         elif self.naver_runner.is_running():
-            # 지금 쓰는 중(또는 로그인 중)이면 다음 확인 때 다시 본다
-            self._append_naver_log("[네이버작업] 저장소 확인: 네이버작업이 실행 중이라 이번에는 건너뜁니다.")
+            self._append_naver_log("[네이버작업] 저장소 확인: 네이버작업이 실행 중이라 이번에는 건너뜁니다. "
+                                   f"끝나면 그때부터 {minutes}분 뒤에 다시 확인합니다.")
         else:
             self.naver_runner.request_run(f"저장소 {minutes}분 간격 확인", limit=self.naver_max_articles)
+        # request_run은 실행 중 표시를 바로 켜므로, 실행 중이면 끝나기를 기다렸다가 타이머를 건다.
+        self._naver_wait_run_end = self.naver_runner.is_running()
+        self._schedule_naver_check()
 
     def _on_naver_run_clicked(self):
         """▶ 실행: 적용 중인 '네이버에 글 쓰는 방법'으로 네이버작업을 시작한다.
-        - 간격 확인: 지금 한 번 확인하고, 그 뒤 정한 간격마다 확인한다
+        - 간격 확인: 지금 한 번 확인하고, 글쓰기가 끝난 때부터 정한 간격 뒤에 다시 확인한다
         - 수동: 지금 한 번만 쓴다"""
         if not naver_runner.script_exists():
             messagebox.showwarning("확인", f"실행 파일이 없습니다.\n{naver_runner.SCRIPT_PATH}")
@@ -1414,14 +1621,14 @@ class MainApp(tk.Tk):
             return
         self.naver_active = True
         self._append_naver_log(f"[네이버작업] ▶ 실행 — {self._naver_mode_text()}")
-        self._naver_check_source_now()
-        self._schedule_naver_check()
+        self._naver_check_source_now()  # 다음 확인 타이머도 여기서 건다
         self._refresh_naver_status()
 
     def _on_naver_run_stop_clicked(self):
         """■ 실행 중지: 네이버작업에 관한 것을 모두 멈춘다.
         간격 확인 타이머, 지금 실행 중인 글쓰기·로그인, 예약된 재실행."""
         self.naver_active = False
+        self._naver_wait_run_end = False
         self._schedule_naver_check()  # 꺼져 있으면 타이머를 지우기만 한다
         stopped = self.naver_runner.stop()
         self._append_naver_log("[네이버작업] ■ 실행 중지 — " +
@@ -1438,8 +1645,10 @@ class MainApp(tk.Tk):
         """네이버작업 탭의 설정을 한 번에 저장하고 적용한다. 이 버튼을 누르기 전에는 화면에서 바꿔도 적용되지 않는다.
         - 글 가져올 저장소, 발행 옵션, 블로그 아이디 → naver-draft-automation/config.json
         - 글 쓰는 방법, 확인 간격, 한번 실행시 글쓰는 수, 탭 바탕색 → config.json(news-bot)
-        - 아이디/비밀번호 → naver-draft-automation/credentials.json (비밀번호를 넣었고 '저장'이 켜져 있을 때만,
-          naver_draft.py --login과 같은 방식으로 암호화)"""
+        - 계정 1·2·3번 체크 → config.json(news-bot)의 naver_accounts_enabled,
+          블로그 아이디 → naver-draft-automation/config.json의 blogId / blogId_2 / blogId_3
+        - 아이디/비밀번호 → naver-draft-automation/credentials.json (2번·3번은 credentials_2.json 등.
+          비밀번호를 넣었고 '저장'이 켜져 있을 때만, naver_draft.py --login과 같은 방식으로 암호화)"""
         owner = self.naver_source_owner_var.get().strip()
         repo = self.naver_source_repo_var.get().strip()
         if not naver_runner.is_valid_owner(owner):
@@ -1449,20 +1658,30 @@ class MainApp(tk.Tk):
             messagebox.showwarning("확인", "저장소 이름을 올바르게 입력해주세요.\n(영문, 숫자, - _ . 만 쓸 수 있습니다)")
             return
 
-        blog_id = self.naver_blog_id_var.get().strip()
-        if not naver_runner.is_valid_blog_id(blog_id):
-            messagebox.showwarning("확인", "블로그 아이디를 올바르게 입력해주세요.\n"
-                                           "(blog.naver.com/ 뒤의 영문, 숫자, - _ 만 씁니다)")
-            return
-        self.naver_blog_id_var.set(blog_id)
-
-        user_id = self.naver_id_var.get().strip()
-        password = self.naver_pw_var.get()
+        # 계정 1·2·3번: 체크, 블로그 아이디, 아이디·비밀번호
         save_cred = bool(self.naver_save_cred_var.get())
-        if password and not user_id:
-            messagebox.showwarning("확인", "네이버 아이디를 입력해주세요.")
+        enabled_flags = []
+        blog_updates = {}
+        for slot, acc in self.naver_accounts.items():
+            enabled = bool(acc["enabled_var"].get())
+            blog_id = acc["blog_var"].get().strip()
+            if (enabled or blog_id) and not naver_runner.is_valid_blog_id(blog_id):
+                messagebox.showwarning("확인", f"{slot}번 계정의 블로그 아이디를 올바르게 입력해주세요.\n"
+                                               "(blog.naver.com/ 뒤의 영문, 숫자, - _ 만 씁니다)")
+                return
+            if acc["pw_var"].get() and not acc["id_var"].get().strip():
+                messagebox.showwarning("확인", f"{slot}번 계정의 네이버 아이디를 입력해주세요.")
+                return
+            acc["blog_var"].set(blog_id)
+            enabled_flags.append(enabled)
+            if blog_id or slot != 1:
+                # 1번 블로그 아이디는 비워도 지우지 않는다 (naver_draft.py의 기본값 블로그로 바뀌지 않게)
+                blog_updates[naver_runner.blog_id_key(slot)] = blog_id
+        if not any(enabled_flags):
+            messagebox.showwarning("확인", "글을 쓸 계정을 하나 이상 체크해주세요.")
             return
-        if password and self.naver_runner.current_job() == naver_runner.JOB_LOGIN:
+        typed_password = any(acc["pw_var"].get() for acc in self.naver_accounts.values())
+        if typed_password and self.naver_runner.current_job() == naver_runner.JOB_LOGIN:
             messagebox.showinfo("확인", "네이버 로그인이 진행 중입니다. 끝난 뒤 다시 저장해주세요.")
             return
         max_articles = self._current_naver_max_articles()
@@ -1475,9 +1694,12 @@ class MainApp(tk.Tk):
         done = []
         delay = self._current_naver_publish_delay()
         if naver_runner.save_naver_config({"repo": f"{owner}/{repo}", "publishDelayMinutes": int(delay),
-                                           "blogId": blog_id}):
+                                           **blog_updates}):
             done.append(f"글 가져올 저장소: {owner}/{repo}")
-            done.append(f"블로그 아이디: {blog_id} (blog.naver.com/{blog_id})")
+            for slot, acc in self.naver_accounts.items():
+                blog_id = acc["blog_var"].get()
+                mark = "글쓰기" if enabled_flags[slot - 1] else "쓰지 않음"
+                done.append(f"{slot}번 계정: {mark}, 블로그 아이디 {blog_id or '(없음)'}")
             names = {-1: "임시저장", 0: "즉시발행"}
             done.append(f"발행 옵션: {names.get(delay, f'예약저장 {delay}분')}")
         else:
@@ -1505,19 +1727,23 @@ class MainApp(tk.Tk):
             self._apply_naver_bg_color(self.naver_bg_color)
         cfg = config_manager.load_config()
         cfg["naver_tab_bg_color"] = self.naver_bg_color
+        cfg["naver_accounts_enabled"] = enabled_flags
         config_manager.save_config(cfg)
         self.config_data = config_manager.load_config()
         done.append(f"탭 바탕색: {self._naver_bg_name(self.naver_bg_color)}")
 
-        if password and save_cred:
-            if naver_runner.save_credentials(user_id, password):
-                done.append("네이버 아이디, 비밀번호 (암호화 저장)")
-                self.naver_pw_var.set("")
-            else:
-                failed.append("네이버 아이디, 비밀번호 (암호화 저장 실패)")
-        elif password and not save_cred:
-            done.append("네이버 아이디, 비밀번호: '아이디, 비밀번호 저장'이 꺼져 있어 저장하지 않음")
-        else:
+        for slot, acc in self.naver_accounts.items():
+            user_id = acc["id_var"].get().strip()
+            password = acc["pw_var"].get()
+            if password and save_cred:
+                if naver_runner.save_credentials(user_id, password, slot):
+                    done.append(f"{slot}번 계정 아이디, 비밀번호 (암호화 저장)")
+                    acc["pw_var"].set("")
+                else:
+                    failed.append(f"{slot}번 계정 아이디, 비밀번호 (암호화 저장 실패)")
+            elif password and not save_cred:
+                done.append(f"{slot}번 계정 아이디, 비밀번호: '아이디, 비밀번호 저장'이 꺼져 있어 저장하지 않음")
+        if not typed_password:
             done.append("네이버 아이디, 비밀번호: 비밀번호를 넣지 않아 그대로 둠")
 
         self._refresh_naver_source_label()
@@ -1532,12 +1758,10 @@ class MainApp(tk.Tk):
             messagebox.showinfo("저장 완료", "네이버작업 설정이 저장되었습니다.\n\n" + "\n".join(done))
 
     def _refresh_naver_saved_label(self):
-        _saved_id, has_saved_password = naver_runner.saved_credential_info()
-        if has_saved_password:
-            text = "저장된 비밀번호: 있음 (암호화 저장됨.\n바꾸려면 새 비밀번호를 넣고 로그인하세요)"
-        else:
-            text = "저장된 비밀번호: 없음"
-        self.naver_saved_pw_label.config(text=text)
+        for slot, acc in self.naver_accounts.items():
+            _saved_id, has_saved_password = naver_runner.saved_credential_info(slot)
+            text = "저장된 비밀번호: 있음 (암호화)" if has_saved_password else "저장된 비밀번호: 없음"
+            acc["saved_label"].config(text=text)
 
     @staticmethod
     def _naver_result_text(result) -> str:
@@ -1594,8 +1818,10 @@ class MainApp(tk.Tk):
 
         # 로그인과 글 넣기는 같은 크롬 프로필을 쓰므로, 무언가 실행 중이면 로그인 버튼을 막는다.
         idle = job is None
-        for widget in (self.naver_login_button, self.naver_id_entry,
-                       self.naver_pw_entry, self.naver_save_cred_check):
+        widgets = [self.naver_save_cred_check]
+        for acc in self.naver_accounts.values():
+            widgets += [acc["login_button"], acc["id_entry"], acc["pw_entry"]]
+        for widget in widgets:
             widget.state(["!disabled"] if idle else ["disabled"])
         self.naver_login_done_button.state(
             ["!disabled"] if job == naver_runner.JOB_LOGIN else ["disabled"])
@@ -1616,10 +1842,13 @@ class MainApp(tk.Tk):
 
         # 로그인이 끝나면 입력했던 비밀번호를 화면에서 지우고 저장 상태를 다시 표시한다.
         if self._naver_prev_job == naver_runner.JOB_LOGIN and job != naver_runner.JOB_LOGIN:
-            self.naver_pw_var.set("")
-            saved_id, _ = naver_runner.saved_credential_info()
-            if saved_id and not self.naver_id_var.get().strip():
-                self.naver_id_var.set(saved_id)
+            slot = runner.login_slot
+            acc = self.naver_accounts.get(slot)
+            if acc is not None:
+                acc["pw_var"].set("")
+                saved_id, _ = naver_runner.saved_credential_info(slot)
+                if saved_id and not acc["id_var"].get().strip():
+                    acc["id_var"].set(saved_id)
             self._refresh_naver_saved_label()
         self._naver_prev_job = job
 
@@ -1628,9 +1857,15 @@ class MainApp(tk.Tk):
         actions = []
         if getattr(self, "_naver_check_next_at", 0):
             actions.append(f"다음 깃허브 확인 {self._format_next_time(self._naver_check_next_at)}")
+        elif self._naver_wait_run_end and self._naver_interval_on():
+            actions.append(f"글쓰기가 끝나면 {self.naver_check_minutes}분 뒤에 다시 깃허브 확인")
         return actions
 
     def _poll_naver_status(self):
+        # 깃허브 확인으로 시작한 글쓰기가 끝났으면, 그때부터 글쓰기 간격을 센다.
+        if self._naver_wait_run_end and not self.naver_runner.is_running():
+            self._naver_wait_run_end = False
+            self._schedule_naver_check()
         self._refresh_naver_status()
         self.after(500, self._poll_naver_status)
 
@@ -1682,33 +1917,42 @@ class MainApp(tk.Tk):
         self.naver_runner.stop(job=naver_runner.JOB_DRAFT)
         self._refresh_naver_status()
 
-    def _on_naver_login_clicked(self):
+    def _on_naver_login_clicked(self, slot: int = 1):
+        """그 계정(slot)의 크롬 프로필로 네이버 로그인을 한다."""
         if not naver_runner.script_exists():
             messagebox.showwarning("확인", f"실행 파일이 없습니다.\n{naver_runner.SCRIPT_PATH}")
             return
-        user_id = self.naver_id_var.get().strip()
-        password = self.naver_pw_var.get()
+        acc = self.naver_accounts[slot]
+        user_id = acc["id_var"].get().strip()
+        password = acc["pw_var"].get()
         save = bool(self.naver_save_cred_var.get())
         if password and not user_id:
-            messagebox.showwarning("확인", "아이디를 입력해주세요.")
+            messagebox.showwarning("확인", f"{slot}번 계정의 아이디를 입력해주세요.")
             return
-        _saved_id, has_saved_password = naver_runner.saved_credential_info()
+        # 로그인 뒤 잠깐 들르는 블로그: 화면에 넣은 값이 올바르면 그것, 아니면 저장된 값
+        blog_id = acc["blog_var"].get().strip()
+        if not naver_runner.is_valid_blog_id(blog_id):
+            blog_id = naver_runner.load_blog_id(slot)
+        if slot != 1 and not blog_id:
+            messagebox.showwarning("확인", f"{slot}번 계정의 블로그 아이디를 먼저 입력해주세요.")
+            return
+        _saved_id, has_saved_password = naver_runner.saved_credential_info(slot)
         if not save and has_saved_password:
             # naver_draft.py --login은 저장을 끄고 로그인하면 저장된 정보를 지운다.
             if not messagebox.askyesno(
                     "확인",
                     "'아이디, 비밀번호 저장'을 끄고 로그인하면\n"
-                    "저장된 아이디와 비밀번호가 삭제됩니다.\n"
+                    f"{slot}번 계정의 저장된 아이디와 비밀번호가 삭제됩니다.\n"
                     "로그인이 풀렸을 때 자동으로 다시 로그인하지 못합니다.\n계속할까요?"):
                 return
-        if not self.naver_runner.request_login(user_id, password, save):
+        if not self.naver_runner.request_login(user_id, password, save, slot=slot, blog_id=blog_id):
             messagebox.showinfo("확인", "네이버작업이 실행 중입니다. 끝난 뒤 다시 눌러주세요.")
             return
         self._refresh_naver_status()
 
     def _on_naver_login_done_clicked(self):
         if not self.naver_runner.send_login_done():
-            self._append_naver_log("[네이버] 로그인이 진행 중이 아닙니다. [네이버 로그인]부터 눌러주세요.")
+            self._append_naver_log("[네이버] 로그인이 진행 중이 아닙니다. 계정 그룹의 [로그인]부터 눌러주세요.")
         self._refresh_naver_status()
 
     def _on_github_uploaded(self, html_path: str):
@@ -1716,6 +1960,79 @@ class MainApp(tk.Tk):
         업로드가 실패하거나 이미 올린 글이라 건너뛴 경우에는 불리지 않는다.
         네이버작업은 여기서 시작하지 않는다 (네이버작업 탭의 버튼으로만 움직인다)."""
         self.after(0, self._refresh_uploaded_list)
+        self.after(0, self._check_repo_sizes)
+
+    # ---------------------------------------------------------- 깃허브 저장소 용량 알림
+    # 용량은 갑자기 늘지 않으므로 3일에 한 번만 확인한다 (마지막 확인 시각은 config.json의 github_size_checked_at)
+    REPO_SIZE_CHECK_GAP_SEC = 3 * 24 * 60 * 60
+
+    @staticmethod
+    def _repos_to_watch() -> tuple[list, str]:
+        """용량을 볼 저장소 ["아이디/저장소", ...]와 토큰. 깃허브 탭 업로드 저장소들과 네이버작업 탭 ①의 저장소."""
+        upload_cfg = config_manager.get_github_upload_config()
+        owner = str(upload_cfg.get("owner", "")).strip()
+        repos = [f"{owner}/{r.strip()}" for r in upload_cfg.get("repos", []) if owner and str(r).strip()]
+        src_owner, src_repo = naver_runner.load_source_repo()
+        if src_owner and src_repo:
+            repos.append(f"{src_owner}/{src_repo}")
+        unique = []
+        for name in repos:
+            if name.lower() not in [u.lower() for u in unique]:
+                unique.append(name)
+        return unique, str(upload_cfg.get("token", "")).strip()
+
+    def _check_repo_sizes(self):
+        """마지막 확인에서 3일이 지났으면 저장소 용량을 별도 스레드에서 확인한다.
+        결과는 _on_repo_sizes가 화면 스레드에서 처리한다."""
+        if self._repo_size_checking:
+            return
+        try:
+            last = float(config_manager.load_config().get("github_size_checked_at", 0) or 0)
+        except (TypeError, ValueError):
+            last = 0.0
+        if time.time() - last < self.REPO_SIZE_CHECK_GAP_SEC:
+            return
+        repos, token = self._repos_to_watch()
+        if not repos:
+            return
+        self._repo_size_checking = True
+
+        def work():
+            results = []
+            for name in repos:
+                try:
+                    results.append((name, repo_size_monitor.fetch_repo_size_mb(name, token), ""))
+                except Exception as e:  # noqa: BLE001 — 확인 실패는 다음에 다시 본다
+                    results.append((name, None, type(e).__name__))
+            self.after(0, lambda: self._on_repo_sizes(results))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_repo_sizes(self, results: list):
+        """확인한 용량을 로그에 남기고, 800MB·900MB 알림을 저장소마다 한 번씩만 띄운다."""
+        self._repo_size_checking = False
+        cfg = config_manager.load_config()
+        state = dict(cfg.get("github_size_alerts") or {})
+        alerts = []
+        checked = False
+        for name, size_mb, error in results:
+            if size_mb is None:
+                self._append_log(f"[깃허브] 저장소 용량 확인 실패: {name} ({error}) — 다음에 다시 확인합니다.")
+                continue
+            checked = True
+            self._append_log(f"[깃허브] 저장소 용량: {name} 약 {size_mb:.0f}MB (3일마다 확인)")
+            threshold = repo_size_monitor.update_alert_state(state, name, size_mb)
+            if threshold:
+                alerts.append((name, size_mb, threshold))
+        if checked:  # 모두 실패했으면 확인 시각을 남기지 않아 다음에 켤 때·업로드 때 다시 확인한다
+            cfg["github_size_alerts"] = state
+            cfg["github_size_checked_at"] = int(time.time())
+            config_manager.save_config(cfg)
+            self.config_data = config_manager.load_config()
+        for name, size_mb, threshold in alerts:
+            self._append_log(f"[깃허브] ⚠ 저장소 용량 {threshold}MB 넘음: {name} 약 {size_mb:.0f}MB — 새 저장소로 바꿔 주세요.")
+            messagebox.showwarning("깃허브 저장소 용량 알림",
+                                   repo_size_monitor.alert_message(name, size_mb, threshold))
 
     # ---------------------------------------------------------- 깃허브 탭 로직
     def _load_github_upload_log(self) -> dict:

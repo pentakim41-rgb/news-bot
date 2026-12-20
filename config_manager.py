@@ -85,6 +85,13 @@ DEFAULT_CONFIG = {
     "naver_source_check_minutes": 0,
     # 네이버작업 탭 '한번 실행시 글쓰는 수' (1~20). 설정 탭의 max_articles_per_cycle과 따로 쓴다.
     "naver_max_articles_per_run": 1,
+    # 네이버작업 탭 계정 1·2·3번 체크 (체크한 계정의 블로그에만 글을 쓴다). 블로그 아이디는
+    # naver-draft-automation/config.json의 blogId / blogId_2 / blogId_3에 있다.
+    "naver_accounts_enabled": [True, False, False],
+    # 깃허브 저장소 용량 알림을 어디까지 띄웠는지 {"아이디/저장소": 800 또는 900} (repo_size_monitor)
+    "github_size_alerts": {},
+    # 깃허브 저장소 용량을 마지막으로 확인한 시각(유닉스 초). 3일에 한 번 확인한다
+    "github_size_checked_at": 0,
     # 네이버작업 탭 바탕색 ("#rrggbb"). 비어 있으면 다른 탭과 같은 기본색
     "naver_tab_bg_color": "",
     # 업로드된 글 탭 '외부에서 수정한 리스트'에서 [선택 삭제]로 목록에서 지운 글 ("아이디/저장소/글 이름")
@@ -213,6 +220,86 @@ def save_config(cfg: dict) -> None:
         to_save[key] = _encode(cfg.get(key, ""))
     with open(CONFIG_PATH, "w", encoding="utf-8") as f:
         json.dump(to_save, f, ensure_ascii=False, indent=2)
+
+
+# ---------------------------------------------------------- 내 설정 내보내기 / 불러오기
+# 새 버전 zip을 받으면 config.json이 빈 배포용으로 바뀐다. 사용자가 자기 설정을 파일 하나로
+# 내보내 두었다가 새 버전에서 불러오면 다시 입력하지 않아도 된다.
+USER_SETTINGS_FORMAT = "news-bot-user-settings"
+USER_SETTINGS_FILENAME = "news-bot_내설정.json"
+
+# 내보내지 않는(불러와도 무시하는) 키.
+# - 로그인 DB(github_login_*)는 관리자가 배포판 config에 넣어 주는 값이라 새 배포판 값을 그대로 쓴다
+#   (예전 토큰이 폐기됐을 수 있다).
+# - 관리자 웹 로그인, 프로그램 로그인 저장값, 예약된 자동종료 시각은 설정 파일에 담지 않는다.
+USER_SETTINGS_EXCLUDED_KEYS = {
+    "github_login_owner", "github_login_repo", "github_login_token",
+    "admin_web_user", "admin_web_pass",
+    "saved_id", "saved_pw",
+    "auto_shutdown_at",
+}
+# 파일에 평문으로 남지 않도록 config.json과 같은 방식(base64)으로 적는 키
+_SECRET_KEYS = ("text_ai_api_key", "image_ai_api_key") + _GITHUB_TOKEN_KEYS
+
+
+def _user_setting_keys() -> set:
+    return (set(DEFAULT_CONFIG) | {"window_geometry"}) - USER_SETTINGS_EXCLUDED_KEYS
+
+
+def export_user_settings(path: str, naver_config: dict | None = None, app_version: str = "",
+                         naver_processed: dict | None = None) -> list:
+    """지금 설정을 파일 하나로 저장한다. naver_config는 naver-draft-automation/config.json 내용,
+    naver_processed는 오늘 네이버에 쓴 글 기록(state.json의 processed 중 오늘 것).
+    반환: 저장한 프로그램 설정 키 목록"""
+    cfg = load_config()
+    keys = sorted(k for k in _user_setting_keys() if k in cfg)
+    settings = {k: cfg[k] for k in keys}
+    for key in _SECRET_KEYS:
+        if key in settings:
+            settings[key] = _encode(settings.get(key, ""))
+    data = {
+        "format": USER_SETTINGS_FORMAT,
+        "version": 1,
+        "app_version": app_version,
+        "settings": settings,
+        "naver_config": dict(naver_config or {}),
+        "naver_processed": dict(naver_processed or {}),
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+    return keys
+
+
+def read_user_settings_file(path: str) -> tuple[dict, dict, dict]:
+    """내보낸 설정 파일을 읽는다. 반환: (프로그램 설정, 네이버작업 설정, 네이버에 쓴 글 기록).
+    프로그램 설정은 비밀값이 풀린 상태이고, 불러올 수 있는 키만 남긴다.
+    형식이 맞지 않으면 ValueError."""
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or data.get("format") != USER_SETTINGS_FORMAT:
+        raise ValueError("news-bot에서 내보낸 설정 파일이 아닙니다.")
+    raw = data.get("settings")
+    naver = data.get("naver_config") or {}
+    processed = data.get("naver_processed") or {}  # 예전 파일에는 없다
+    if not isinstance(raw, dict) or not isinstance(naver, dict) or not isinstance(processed, dict):
+        raise ValueError("설정 파일 내용이 올바르지 않습니다.")
+    allowed = _user_setting_keys()
+    settings = {k: v for k, v in raw.items() if k in allowed}
+    for key in _SECRET_KEYS:
+        if key in settings:
+            settings[key] = _decode(settings.get(key, "")) if settings.get(key) else ""
+    return settings, naver, processed
+
+
+def apply_user_settings(settings: dict) -> None:
+    """read_user_settings_file로 읽은 프로그램 설정을 config.json에 덮어쓴다.
+    로그인 DB 등 제외 키는 지금 config.json 값을 그대로 둔다."""
+    cfg = load_config()
+    allowed = _user_setting_keys()
+    cfg.update({k: v for k, v in settings.items() if k in allowed})
+    save_config(cfg)
 
 
 def mask_key(raw: str) -> str:

@@ -669,12 +669,19 @@ def _provider_needs_key(provider: str) -> bool:
 def generate_thumbnail(prompt_text: str, api_key: str, model: str,
                        base_filename: str, log=print, max_retries: int = 2,
                        fallback_api_key: str = "", title_text: str = "",
-                       label: str = "") -> str:
+                       label: str = "", allow_fallback: bool = True) -> str:
     """
     이미지 프롬프트로 썸네일을 생성해 png로 저장하고 파일 경로를 반환.
     선택한 모델이 한도 소진·실패하면 다른 모델로 넘기지 않고
     제목을 얹은 텍스트 썸네일을 만들어 반환한다.
+    allow_fallback=False면(본문 2·3번째 이미지) 텍스트 썸네일을 만들지 않고 ""를 반환한다.
     """
+    def fallback() -> str:
+        if not allow_fallback:
+            log("[이미지생성] 이 이미지는 만들지 못해 넣지 않습니다.")
+            return ""
+        return _create_local_fallback_thumbnail(base_filename, title_text, label)
+
     os.makedirs(IMAGES_DIR, exist_ok=True)
     keys = _pick_keys(api_key, fallback_api_key)
     provider, model_id = IMAGE_MODEL_CONFIG.get(
@@ -684,7 +691,7 @@ def generate_thumbnail(prompt_text: str, api_key: str, model: str,
 
     if not prompt_text.strip():
         log("[이미지생성] 이미지 프롬프트가 비어 있어 제목 썸네일로 대체합니다.")
-        return _create_local_fallback_thumbnail(base_filename, title_text, label)
+        return fallback()
 
     prompt_text = _prepare_image_prompt(prompt_text)
 
@@ -700,13 +707,13 @@ def generate_thumbnail(prompt_text: str, api_key: str, model: str,
         if not key_map.get(provider):
             log(f"[이미지생성] {provider} API 키가 없어 제목 썸네일을 만듭니다. "
                 f"(다른 모델로 자동 전환하지 않습니다)")
-            return _create_local_fallback_thumbnail(base_filename, title_text, label)
+            return fallback()
 
     remaining = _cooldown_remaining(provider)
     if remaining > 0:
         log(f"[이미지생성] {provider}는 한도 초과로 {int(remaining / 60)}분간 "
             f"건너뛰고 제목 썸네일을 만듭니다. (다른 모델로 자동 전환하지 않습니다)")
-        return _create_local_fallback_thumbnail(base_filename, title_text, label)
+        return fallback()
 
     last_err = None
     for attempt in range(1, max_retries + 1):
@@ -729,4 +736,4 @@ def generate_thumbnail(prompt_text: str, api_key: str, model: str,
 
     log(f"[이미지생성] 외부 API 실패({last_err}) — 제목 썸네일로 대체합니다. "
         f"(다른 모델로 자동 전환하지 않습니다)")
-    return _create_local_fallback_thumbnail(base_filename, title_text, label)
+    return fallback()

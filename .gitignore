@@ -14,6 +14,13 @@ login_state.json
 login_account.json
 chrome-profile/
 chromium-profile/
+# 네이버작업 탭 2번·3번 계정 (credentials_2.json, chrome-profile-2/ 등)
+credentials_*.json
+login_state_*.json
+login_account_*.json
+chrome-profile-*/
+chromium-profile-*/
+account_turn.json
 state.json
 tmp_images/
 

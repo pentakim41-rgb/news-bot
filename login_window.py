@@ -343,10 +343,22 @@ class LoginWindow(tk.Tk):
             self._downloading = False
             self.download_btn.config(state="normal")
             self.download_status.config(text="다운로드 완료")
+            # 지금 설정을 zip 옆에 파일로 저장해 둔다. 새 버전에서 [📥 내 설정 불러오기]로 고르면 된다.
+            settings_path = os.path.join(os.path.dirname(path), config_manager.USER_SETTINGS_FILENAME)
+            try:
+                import naver_runner
+                config_manager.export_user_settings(
+                    settings_path, naver_runner.read_naver_config_file(), updater.APP_VERSION,
+                    naver_runner.today_processed())
+                settings_note = (f"지금 설정도 함께 저장했습니다.\n{settings_path}\n"
+                                 "새 버전에서 로그인한 뒤 ⚙ 설정 탭의 [📥 내 설정 불러오기]로\n"
+                                 "이 파일을 고르면 설정을 다시 입력하지 않아도 됩니다.")
+            except Exception:  # noqa: BLE001
+                settings_note = ("로그인한 뒤 ⚙ 설정 탭의 [📤 내 설정 내보내기]로 설정을 저장하고,\n"
+                                 "새 버전에서 [📥 내 설정 불러오기]로 불러오세요.")
             messagebox.showinfo(
                 "다운로드 완료",
-                f"저장되었습니다.\n{path}\n\n압축을 풀어 새 폴더의 exe를 실행하세요.\n"
-                "(기존 config.json과 data 폴더는 새 폴더로 옮기면 설정이 유지됩니다.)",
+                f"저장되었습니다.\n{path}\n\n압축을 풀어 새 폴더의 exe를 실행하세요.\n\n" + settings_note,
             )
             try:
                 subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])

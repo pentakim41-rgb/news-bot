@@ -9,7 +9,9 @@ input_windows.py
 """
 
 import os
+import queue
 import subprocess
+import threading
 import webbrowser
 import tkinter as tk
 from tkinter import ttk, scrolledtext, messagebox
@@ -163,9 +165,26 @@ class BrandConnectDialog(_BaseDialog):
         saved_checked = {str(link).strip() for link in cfg.get("brand_connect_checked", [])}
         self.checked = [link for link in self.links if link in saved_checked][:MAX_BRAND_CHECKED]
         self.check_vars = []
-        super().__init__(parent, "🔗 브랜드커넥트 링크", "680x780")
+
+        # 링크 옆에 보여 줄 상품 이름. 저장된 미리보기(brand_connect_previews)를 먼저 쓰고,
+        # 없는 링크는 창이 열려 있는 동안 뒤에서 하나씩 가져온다.
+        self.previews = {
+            url: data for url, data in (cfg.get("brand_connect_previews") or {}).items()
+            if isinstance(data, dict) and brand_link_preview.is_valid_product_preview(data)
+        }
+        self.name_failed = set()      # 이번에 가져오지 못한 링크 (정규화한 주소)
+        self.name_requested = set()   # 가져오기를 맡긴 링크
+        self.name_labels = {}         # 정규화한 주소 → 상품 이름 라벨
+        self._name_todo = queue.Queue()
+        self._name_results = queue.Queue()
+        self._name_thread = None
+        self._closing = False
+        self._poll_id = None
+        super().__init__(parent, "🔗 브랜드커넥트 링크", "760x780")
         self.resizable(True, True)
-        self.minsize(640, 720)
+        self.minsize(700, 720)
+        self._request_missing_names()
+        self._poll_name_results()
 
     def _build_ui(self):
         main = ttk.Frame(self, padding=16)
@@ -231,6 +250,7 @@ class BrandConnectDialog(_BaseDialog):
         for child in self.rows_frame.winfo_children():
             child.destroy()
         self.check_vars = []
+        self.name_labels = {}
 
         if not self.links:
             ttk.Label(self.rows_frame, text="등록된 링크가 없습니다.", foreground="#999").pack(anchor="w", pady=6)
@@ -258,6 +278,113 @@ class BrandConnectDialog(_BaseDialog):
         )
         link_label.pack(side="left", padx=(4, 0))
         link_label.bind("<Button-1>", lambda _e, url=link: open_in_chrome(url))
+
+        key = brand_link_preview.normalize_url(link)
+        text, color = self._name_text(key)
+        name_label = ttk.Label(row, text=text, foreground=color, wraplength=360, justify="left")
+        name_label.pack(side="left", padx=(10, 0), fill="x", expand=True)
+        self.name_labels[key] = name_label
+
+    # ---------------------------------------------------------- 상품 이름
+    def _name_text(self, key: str):
+        """링크 옆에 보여 줄 (글자, 색)."""
+        data = self.previews.get(key)
+        if data:
+            name = (data.get("product_title") or data.get("title") or "").strip()
+            if name:
+                return name, "#222"
+        if key in self.name_failed:
+            return "(상품 이름을 가져오지 못했습니다)", "#999"
+        return "상품 이름 확인 중…", "#999"
+
+    def _request_missing_names(self):
+        """상품 이름이 없는 링크를 뒤에서 가져오도록 맡긴다."""
+        for link in self.links:
+            key = brand_link_preview.normalize_url(link)
+            if key and key not in self.previews and key not in self.name_requested:
+                self.name_requested.add(key)
+                self._name_todo.put(key)
+        self._start_name_worker()
+
+    def _start_name_worker(self):
+        if self._closing or self._name_todo.empty():
+            return
+        if self._name_thread is None or not self._name_thread.is_alive():
+            self._name_thread = threading.Thread(target=self._name_worker, daemon=True)
+            self._name_thread.start()
+
+    def _name_worker(self):
+        """링크 상품 이름을 하나씩 가져온다 (Playwright 창 없이). 결과는 _name_results로 넘긴다."""
+        pw = None
+        browser = None
+        try:
+            while not self._closing:
+                try:
+                    url = self._name_todo.get_nowait()
+                except queue.Empty:
+                    break
+                if browser is None and brand_link_preview._is_naver_brand_url(url):
+                    try:
+                        from playwright.sync_api import sync_playwright
+                        pw = sync_playwright().start()
+                        browser = pw.chromium.launch(headless=True)
+                    except Exception:  # noqa: BLE001 — 못 띄우면 링크마다 따로 띄운다
+                        browser = None
+                try:
+                    preview = brand_link_preview.fetch_link_preview(url, log=lambda _m: None, browser=browser)
+                except Exception:  # noqa: BLE001
+                    preview = {}
+                self._name_results.put((url, preview))
+        finally:
+            try:
+                if browser is not None:
+                    browser.close()
+                if pw is not None:
+                    pw.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _poll_name_results(self):
+        """뒤에서 가져온 상품 이름을 화면에 넣고, 저장된 미리보기에도 남긴다 (다음에 바로 보이게)."""
+        if self._closing:
+            return
+        found = {}
+        while True:
+            try:
+                url, preview = self._name_results.get_nowait()
+            except queue.Empty:
+                break
+            if preview and brand_link_preview.is_valid_product_preview(preview):
+                self.previews[url] = preview
+                found[url] = preview
+            else:
+                self.name_failed.add(url)
+            label = self.name_labels.get(url)
+            if label is not None and label.winfo_exists():
+                text, color = self._name_text(url)
+                label.config(text=text, foreground=color)
+        if found:
+            # 상품 이름 캐시일 뿐 사용자 설정이 아니므로 바로 저장한다 (링크 목록·체크는 💾 저장 때만 바뀐다)
+            try:
+                cfg = config_manager.load_config()
+                saved = dict(cfg.get("brand_connect_previews") or {})
+                saved.update(found)
+                cfg["brand_connect_previews"] = saved
+                config_manager.save_config(cfg)
+            except Exception:  # noqa: BLE001
+                pass
+        self._start_name_worker()  # 일이 남았는데 작업이 끝났으면 다시 시작
+        self._poll_id = self.after(300, self._poll_name_results)
+
+    def destroy(self):
+        self._closing = True  # 뒤에서 가져오던 작업은 지금 링크까지만 하고 멈춘다
+        if self._poll_id is not None:
+            try:
+                self.after_cancel(self._poll_id)
+            except tk.TclError:
+                pass
+            self._poll_id = None
+        super().destroy()
 
     def _on_check_toggled(self, idx: int):
         var = self.check_vars[idx]
@@ -303,6 +430,7 @@ class BrandConnectDialog(_BaseDialog):
 
         self.add_text.delete("1.0", tk.END)
         self._refresh_list()
+        self._request_missing_names()
 
         notes = [f"{added}개를 추가했습니다."]
         if duplicated:
@@ -325,11 +453,13 @@ class BrandConnectDialog(_BaseDialog):
         self._refresh_list()
 
     def _on_save(self):
+        self._closing = True  # 뒤에서 상품 이름 가져오기를 멈춘다 (저장할 때 따로 가져온다)
         cfg = config_manager.load_config()
         cfg["brand_connect_links"] = list(self.links)
         cfg["brand_connect_checked"] = list(self.checked)
 
         previews = dict(cfg.get("brand_connect_previews") or {})
+        previews.update(self.previews)  # 창을 연 동안 가져온 상품 이름
         # 잘못 저장된 스토어 페이지 캐시는 제거
         previews = {
             url: data for url, data in previews.items()

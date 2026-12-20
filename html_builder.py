@@ -342,11 +342,16 @@ def _get_design_assets(design_style: str) -> dict:
     }
 
 
-def _wrap_thumbnail(img_tag: str, assets: dict) -> str:
+def _wrap_thumbnail(img_tag: str, assets: dict, with_caption: bool = True) -> str:
+    """이미지를 디자인 스타일의 틀로 감싼다. with_caption=False면(본문 2·3번째 이미지)
+    틀의 캡션(예: 'Cover Image')은 빼고 감싼다."""
     if not img_tag:
         return ""
     if assets["thumbnail_wrapper_open"]:
-        return f'{assets["thumbnail_wrapper_open"]}{img_tag}{assets["thumbnail_wrapper_close"]}'
+        close = assets["thumbnail_wrapper_close"]
+        if not with_caption:
+            close = re.sub(r"<figcaption\b.*?</figcaption>", "", close, flags=re.DOTALL)
+        return f'{assets["thumbnail_wrapper_open"]}{img_tag}{close}'
     return img_tag
 
 
@@ -532,15 +537,17 @@ def _insert_brand_links(html_lines: list, brand_links: list, brand_previews: dic
     return result
 
 
-def _markdown_to_html(md_text: str, img_tag: str = "", design_style: str = "미니멀 클린형",
+def _markdown_to_html(md_text: str, img_tag="", design_style: str = "미니멀 클린형",
                       brand_links: list = None, brand_previews: dict = None) -> str:
     """아주 단순한 마크다운 -> HTML 변환 (## 소제목, - bullet, 빈 줄 기준 문단).
 
-    img_tag가 있으면 첫 번째 ## 소제목(h2) 바로 아래에 삽입한다.
+    img_tag는 이미지 태그 하나 또는 목록이다. N번째 이미지를 N번째 ## 소제목(h2) 바로 아래에
+    넣는다 (위쪽 소제목부터). 소제목이 하나도 없으면 첫 이미지만 맨 앞에 넣는다.
     """
+    img_tags = [t for t in ([img_tag] if isinstance(img_tag, str) else list(img_tag or [])) if t]
     lines = md_text.split("\n")
     html_lines = []
-    image_inserted = False
+    images_used = 0
     in_list = False
     para_idx = 0
     section_idx = 0
@@ -560,9 +567,9 @@ def _markdown_to_html(md_text: str, img_tag: str = "", design_style: str = "미�
             close_list()
             section_idx += 1
             html_lines.append(_format_h2(stripped[3:], design_style, section_idx))
-            if img_tag and not image_inserted:
-                html_lines.append(img_tag)
-                image_inserted = True
+            if images_used < len(img_tags):
+                html_lines.append(img_tags[images_used])
+                images_used += 1
         elif stripped.startswith("# "):
             close_list()
             html_lines.append(f"<h1>{html_lib.escape(stripped[2:])}</h1>")
@@ -582,8 +589,8 @@ def _markdown_to_html(md_text: str, img_tag: str = "", design_style: str = "미�
 
     close_list()
 
-    if img_tag and not image_inserted:
-        html_lines.insert(0, img_tag)
+    if img_tags and images_used == 0:
+        html_lines.insert(0, img_tags[0])
 
     html_lines = _insert_brand_links(html_lines, brand_links, brand_previews)
 
@@ -592,10 +599,11 @@ def _markdown_to_html(md_text: str, img_tag: str = "", design_style: str = "미�
 
 def build_html(generated: dict, image_path: str,
                design_style: str = "미니멀 클린형", brand_links: list = None,
-               brand_previews: dict = None, log=print) -> str:
+               brand_previews: dict = None, log=print, extra_image_paths: list = None) -> str:
     """
     generated: {"title","body_markdown","hashtags":[...]}
-    image_path: 로컬 이미지 파일 경로 (없으면 이미지 없이 생성)
+    image_path: 로컬 이미지 파일 경로 (없으면 이미지 없이 생성). 첫 번째 소제목 아래에 넣는다.
+    extra_image_paths: 2·3번째 소제목 아래에 차례로 넣을 이미지 경로들 (없으면 이미지 1장만)
     design_style: HTML 레이아웃/테마 스타일
     brand_links: 본문 중간중간에 랜덤 삽입할 브랜드커넥트 링크 목록
     brand_previews: {url: {image, title}} 미리보기 캐시
@@ -622,9 +630,17 @@ def build_html(generated: dict, image_path: str,
     brand_disclaimer_html = _brand_disclaimer_html() if has_brand_links else ""
     brand_css = BRAND_LINK_CSS if has_brand_links else ""
 
+    img_tags = [_wrap_thumbnail(img_tag, assets)]
+    if img_tag:
+        for extra in extra_image_paths or []:
+            if extra:
+                extra_tag = (f'<img class="thumbnail" src="../images/{os.path.basename(extra)}" '
+                             f'alt="{html_lib.escape(title)}">')
+                img_tags.append(_wrap_thumbnail(extra_tag, assets, with_caption=False))
+
     body_html = _markdown_to_html(
         generated.get("body_markdown", ""),
-        img_tag=_wrap_thumbnail(img_tag, assets),
+        img_tag=img_tags,
         design_style=design_style,
         brand_links=brand_links,
         brand_previews=brand_previews,

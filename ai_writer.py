@@ -291,10 +291,13 @@ IMAGE_STYLE_GUIDE = {
     ),
 }
 
+# 글 하나에 만드는 AI 이미지 수. 본문 위쪽부터 이 수만큼의 소제목 바로 아래에 하나씩 넣는다.
+IMAGE_COUNT = 3
+
 # 썸네일 이미지 프롬프트 작성 가이드 (영어 프롬pt, FLUX/SDXL 최적화)
 IMAGE_PROMPT_GUIDE = """
-[이미지 프롬프트 작성 규칙 — image_prompt 필드]
-영어로 100~180단어, 아래 8요소를 반드시 모두 포함해 한 장면으로 구체적으로 묘사하세요.
+[이미지 프롬프트 작성 규칙 — image_prompts 필드의 각 프롬프트]
+프롬프트마다 영어로 80~150단어, 아래 8요소를 반드시 모두 포함해 한 장면으로 구체적으로 묘사하세요.
 
 1. 주제(Subject): 기사 핵심을 상징하는 단 하나의 명확한 피사체 (사람·사물·장면)
 2. 행동(Action): 피사체가 무엇을 하고 있는지 (looking at, holding, pointing, walking toward...)
@@ -354,10 +357,13 @@ def _build_prompt(article: dict, blog_style: str, image_style: str,
 2. 제목: {title_rule}
 3. 본문: {body_rule}
 4. 해시태그: 본문 주제 + 트렌드·관심사 키워드를 섞어 정확히 30개 (모두 # 으로 시작, 중복 없이)
-5. 이미지 프롬프트(image_prompt):
+5. 이미지 프롬프트(image_prompts): 정확히 {IMAGE_COUNT}개. 이미지는 본문 위쪽부터 {IMAGE_COUNT}개 소제목 바로 아래에 하나씩 들어갑니다.
+   - 1번째 프롬프트는 본문의 1번째 ## 소제목 내용, 2번째는 2번째 소제목, 3번째는 3번째 소제목 내용에 맞는 장면으로 쓰세요.
+   - 각 소제목 아래 문단의 핵심을 보여 주는 서로 다른 장면이어야 합니다 (같은 장면·구도를 되풀이하지 마세요).
+   - 세 이미지 모두 같은 이미지 스타일과 비슷한 색감으로 통일하세요.
 {IMAGE_PROMPT_GUIDE}
    - 선택된 이미지 스타일: {img_style_desc}
-   - image_prompt 마지막에 반드시 포함: "Absolutely no text, no letters, no numbers, no captions, no watermarks, no logos, no signs with writing anywhere in the image."
+   - 각 프롬프트 마지막에 반드시 포함: "Absolutely no text, no letters, no numbers, no captions, no watermarks, no logos, no signs with writing anywhere in the image."
 6. 경험·생각 문단: 아래 가이드를 반드시 준수.
 {EXPERIENCE_GUIDE}
 
@@ -369,7 +375,7 @@ def _build_prompt(article: dict, blog_style: str, image_style: str,
   "experience_heading": "경험·생각 문단 소제목",
   "experience_lines": ["1인칭 경험·생각 1줄", "... 총 {EXPERIENCE_MIN_LINES}~{EXPERIENCE_MAX_LINES}줄"],
   "hashtags": ["#태그1", "#태그2", "... 총 30개"],
-  "image_prompt": "이미지 생성용 영어 프롬프트"
+  "image_prompts": ["1번째 소제목에 맞는 영어 프롬프트", "2번째 소제목에 맞는 영어 프롬프트", "3번째 소제목에 맞는 영어 프롬프트"]
 }}
 """
     return prompt
@@ -477,7 +483,7 @@ def generate_new_article(article: dict, api_key: str, model: str,
                           log=print, max_retries: int = 2) -> dict:
     """
     선택된 모델에 따라 적절한 API를 호출해 새 기사 + 이미지 프롬프트를 동시에 생성한다.
-    반환: {"title","body_markdown","hashtags":[...30개],"image_prompt"}
+    반환: {"title","body_markdown","hashtags":[...30개],"image_prompts":[소제목별 최대 3개],"image_prompt"(1번째)}
     """
     if not api_key:
         log("[AI작성] 텍스트 AI API 키가 설정되어 있지 않습니다.")
@@ -570,9 +576,28 @@ def _insert_experience(result: dict, log=print) -> dict:
     return result
 
 
+def _fix_image_prompts(result: dict, log=print) -> dict:
+    """소제목별 이미지 프롬프트(image_prompts)를 최대 IMAGE_COUNT개의 문자열 목록으로 정리한다.
+    예전 형식(image_prompt 하나)으로 왔으면 그것 하나만 쓴다. image_prompt에는 1번째 프롬프트를 넣어
+    예전처럼 image_prompt를 쓰는 곳도 그대로 동작하게 한다."""
+    raw = result.get("image_prompts")
+    if isinstance(raw, str):
+        raw = [raw]
+    prompts = [str(p).strip() for p in (raw if isinstance(raw, list) else []) if str(p).strip()]
+    if not prompts and str(result.get("image_prompt", "")).strip():
+        prompts = [str(result["image_prompt"]).strip()]
+    prompts = prompts[:IMAGE_COUNT]
+    if 0 < len(prompts) < IMAGE_COUNT:
+        log(f"[AI작성] 이미지 프롬프트를 {len(prompts)}개만 받았습니다 (목표 {IMAGE_COUNT}개). 받은 만큼 만듭니다.")
+    result["image_prompts"] = prompts
+    result["image_prompt"] = prompts[0] if prompts else ""
+    return result
+
+
 def _finalize_result(result: dict, log=print) -> dict:
     """AI 응답을 저장·HTML 변환 전에 다듬는다."""
     _fix_hashtags(result)
+    _fix_image_prompts(result, log)
     _insert_experience(result, log)
     return result
 
@@ -653,8 +678,10 @@ def save_image_prompt(generated: dict, log=print) -> str:
     safe_title = re.sub(r"[^0-9A-Za-z가-힣]+", "_", generated.get("title", "untitled")).strip("_")[:40]
     filepath = os.path.join(IMAGE_PROMPT_DIR, f"{ts}_{safe_title}_prompt.txt")
 
+    prompts = generated.get("image_prompts") or [generated.get("image_prompt", "")]
     with open(filepath, "w", encoding="utf-8") as f:
-        f.write(generated.get("image_prompt", ""))
+        f.write("\n\n".join(f"[{i}번째 소제목 이미지]\n{p}" if len(prompts) > 1 else p
+                            for i, p in enumerate(prompts, start=1)))
 
     log(f"[AI작성] 이미지 프롬프트 저장 완료: {filepath}")
     return filepath

@@ -177,6 +177,35 @@ def run_one_cycle(config: dict, log=print, stop_event=None, on_github_uploaded=N
         if not image_path and config.get("image_style") != "이미지 없음":
             log("[사이클] 이미지 생성 실패 — 이미지 없이 HTML을 생성합니다.")
 
+        # 3-2) AI 이미지 스타일이면 2·3번째 소제목 아래에 넣을 이미지도 그 소제목 내용으로 만든다.
+        #      (텍스트 썸네일·이미지 없음은 지금처럼 1장/0장. 실패한 이미지는 텍스트 썸네일로 대신하지 않고 뺀다)
+        extra_image_paths = []
+        if image_path and config.get("image_style") not in ("이미지 없음", "텍스트 썸네일"):
+            heading_count = sum(1 for line in generated.get("body_markdown", "").split("\n")
+                                if line.strip().startswith("## "))
+            extra_prompts = (generated.get("image_prompts") or [])[1:max(1, heading_count)]
+            for n, extra_prompt in enumerate(extra_prompts, start=2):
+                log(f"[속도 조절] {n}번째 이미지 전에 {delay}초 대기...")
+                if stop_event.wait(timeout=delay):
+                    break
+                log(f"[이미지생성] {n}번째 소제목 이미지를 만듭니다.")
+                extra_path = image_generator.generate_thumbnail(
+                    prompt_text=extra_prompt,
+                    api_key=config.get("image_ai_api_key", ""),
+                    model=config.get("image_ai_model", "Hugging Face (FLUX Schnell, 자동 제공자)"),
+                    base_filename=f"{base_filename}_{n}",
+                    log=log,
+                    fallback_api_key=config.get("text_ai_api_key", ""),
+                    title_text=generated.get("title", ""),
+                    label=label,
+                    allow_fallback=False,
+                )
+                if extra_path:
+                    extra_image_paths.append(extra_path)
+            if extra_prompts:
+                log(f"[이미지생성] 소제목 이미지 {1 + len(extra_image_paths)}장 "
+                    f"(목표 {1 + len(extra_prompts)}장)")
+
         # 4) 이미지 + 재작성 뉴스를 조합해 HTML 생성 (체크된 브랜드커넥트 링크 포함)
         if brand_links:
             log(f"[브랜드커넥트] 체크된 링크 {len(brand_links)}개를 본문 중간에 랜덤 삽입합니다.")
@@ -187,6 +216,7 @@ def run_one_cycle(config: dict, log=print, stop_event=None, on_github_uploaded=N
             brand_links=brand_links,
             brand_previews=brand_previews,
             log=log,
+            extra_image_paths=extra_image_paths,
         )
 
         if stop_event.is_set():

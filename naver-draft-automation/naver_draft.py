@@ -89,6 +89,40 @@ def load_config() -> dict:
     return cfg
 
 
+def apply_account_slot(cfg: dict) -> int:
+    """news-bot 네이버작업 탭의 2번, 3번 계정으로 실행할 때(환경변수 NAVER_ACCOUNT_SLOT=2 또는 3)
+    그 계정 전용 로그인 정보 파일과 크롬 프로필을 쓴다. 계정마다 크롬 프로필이 따로라서
+    계정을 바꿀 때 로그아웃·재로그인을 하지 않는다.
+      credentials_2.json, login_state_2.json, login_account_2.json, chrome-profile-2 (3번도 같은 방식)
+    NAVER_BLOG_ID가 있으면 config.json의 blogId 대신 그 블로그에 쓴다.
+    1번 계정이거나 환경변수가 없으면 아무것도 바꾸지 않는다 (예전과 똑같이 동작).
+    반환: 계정 번호 (1, 2, 3)"""
+    global CREDENTIALS_PATH, LOGIN_STATE_PATH, LOGIN_ACCOUNT_PATH
+    blog_id = os.environ.get("NAVER_BLOG_ID", "").strip()
+    if blog_id:
+        cfg["blogId"] = blog_id
+    raw = os.environ.get("NAVER_ACCOUNT_SLOT", "").strip()
+    slot = int(raw) if raw in ("2", "3") else 1
+    if slot == 1:
+        return 1
+    CREDENTIALS_PATH = CREDENTIALS_PATH.with_name(f"credentials_{slot}.json")
+    LOGIN_STATE_PATH = LOGIN_STATE_PATH.with_name(f"login_state_{slot}.json")
+    LOGIN_ACCOUNT_PATH = LOGIN_ACCOUNT_PATH.with_name(f"login_account_{slot}.json")
+    cfg["profileDir"] = f"{cfg.get('profileDir', 'chrome-profile')}-{slot}"
+    cfg["fallbackProfileDir"] = f"chromium-profile-{slot}"
+    return slot
+
+
+def max_posts_from_env() -> int | None:
+    """news-bot이 한 번 실행에 쓸 글 수를 정해 줬으면(환경변수 NAVER_MAX_POSTS) 그 수. 없으면 None."""
+    raw = os.environ.get("NAVER_MAX_POSTS", "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
 def setup_logging() -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_file = LOG_DIR / f"{datetime.now(KST):%Y-%m-%d}.log"
@@ -798,7 +832,7 @@ def launch_context(playwright, cfg: dict):
         return ctx
     except Exception as e:  # noqa: BLE001
         log.warning("시스템 Chrome 실행 실패, 내장 Chromium으로 시도합니다: %s", e)
-        fallback_dir = BASE_DIR / "chromium-profile"
+        fallback_dir = BASE_DIR / cfg.get("fallbackProfileDir", "chromium-profile")
         fallback_dir.mkdir(parents=True, exist_ok=True)
         common["user_data_dir"] = str(fallback_dir)
         ctx = playwright.chromium.launch_persistent_context(**common)
@@ -2471,6 +2505,14 @@ def run(
         log.info("처리할 글이 없습니다. 종료합니다.")
         return 0
 
+    max_posts = max_posts_from_env()
+    if max_posts is not None and not test_mode and len(targets) > max_posts:
+        # news-bot이 계정 여러 개에 글을 나눠 쓸 때: 가장 최근 글부터 정한 수만 쓰고,
+        # 나머지는 처리 기록에 남기지 않아 다음 계정이 쓴다.
+        log.info("이번 실행에서는 %d개만 씁니다 (나머지 %d개는 다음 계정이 씁니다).",
+                 max_posts, len(targets) - max_posts)
+        targets = targets[-max_posts:]
+
     log.info("처리 대상 %d개: %s", len(targets), [t["title"] for t in targets])
 
     with sync_playwright() as p:
@@ -2610,6 +2652,9 @@ def main() -> int:
 
     cfg = load_config()
     setup_logging()
+    slot = apply_account_slot(cfg)
+    if slot != 1:
+        log.info("%d번 계정으로 실행합니다. (블로그: %s, 크롬 프로필: %s)", slot, cfg["blogId"], cfg["profileDir"])
 
     if args.login:
         return run_login(cfg)

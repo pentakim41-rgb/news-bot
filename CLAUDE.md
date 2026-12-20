@@ -37,7 +37,7 @@
 5. **zip 만들기:** zip 이름은 `$NAME.zip`이다 (1번에서 정한 이름, zip 만드는 시각이 아님).
    Windows 경로 길이 제한 때문에 짧은 경로 `C:\nbpkg\$NAME\`에서 구성하고 Python `zipfile`로 압축한다 (Git Bash의 `tar -a`는 zip이 아닌 tar를 만들고, `Compress-Archive`는 긴 경로에서 실패한다).
    - 구성: exe, `config.json`(= `config_배포용.json`), `배포_안내.txt`, `github_uploaded_log.json`(`{}`), 빈 `data/` 하위 폴더 5개(`scraped_news`, `rewritten_news`, `image_prompts`, `images`, `html_output`), `ms-playwright/`, `naver-draft-automation/naver_draft.exe`.
-   - `naver-draft-automation/`에는 `naver_draft.exe`만 넣는다. 개인 정보(`credentials.json`, `login_state.json`, `login_account.json`, `chrome-profile/`, `state.json`, `config.json`, `logs/`, `tmp_images/`)는 절대 넣지 않는다. `config.json`이 없으면 기본값으로 실행된다.
+   - `naver-draft-automation/`에는 `naver_draft.exe`만 넣는다. 개인 정보(`credentials.json`, `login_state.json`, `login_account.json`, `chrome-profile/`, 2·3번 계정용 `credentials_2.json`·`login_state_2.json`·`login_account_2.json`·`chrome-profile-2/` 등, `account_turn.json`, `state.json`, `config.json`, `logs/`, `tmp_images/`)는 절대 넣지 않는다. `config.json`이 없으면 기본값으로 실행된다.
    - 메인 exe를 exe로 실행할 때 `naver_draft.exe`가 있으면 그것을 실행하고, 없으면 `python naver_draft.py`로 실행한다 (`naver_runner.use_exe`). 소스로 실행할 때는 항상 python이다.
    - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe 2개와 config만 교체한다.
    - 결과: 프로젝트 폴더 최상위 `$NAME.zip`. 압축 후 손상 검사와 config 재검사를 한다.
@@ -53,7 +53,10 @@
 - `updater.py`: GitHub 최신 릴리스 조회 및 zip 다운로드. 첨부 파일 중 `.zip`이면 이름과 관계없이 받는다. 로그인 창 상단의 "현재 버전 / 최신 버전 [다운로드]"가 사용한다.
 - `google_trends_scraper.py`: 구글 트렌드 RSS(`trends.google.co.kr/trending/rss`)가 1순위, 실패 시 Playwright 화면 수집. 제목에 한글이 없는 기사는 제외한다.
 - 썸네일 스타일 "텍스트 썸네일"은 AI 이미지 생성 없이 `thumbnail_maker`로 제목 PNG를 만든다.
+- AI 이미지 스타일은 글마다 이미지를 최대 3장 만든다. `ai_writer`가 소제목 1~3번째에 맞춘 `image_prompts` 3개를 받고, `html_builder`가 N번째 이미지를 N번째 `##` 소제목 아래에 넣는다. 1번째 이미지만 실패 시 텍스트 썸네일로 대신하고, 2·3번째는 실패하면 뺀다(`generate_thumbnail(allow_fallback=False)`).
 - 로그인 DB는 `pentakim41-rgb/navermake`의 `users.json`. 일반 로그인은 읽기만 하고, 계정 추가·삭제·비밀번호 변경(관리자 웹)만 쓰기 토큰이 필요하다.
+- 네이버작업 탭 계정은 3개다. 체크한 계정마다 `naver_draft.py`를 차례로 실행하고, 한 글은 한 계정에만 쓴다(처리 기록 `state.json` 공유). 1번은 예전 파일 그대로, 2·3번은 환경변수 `NAVER_ACCOUNT_SLOT`/`NAVER_BLOG_ID`로 `credentials_2.json`, `chrome-profile-2` 등 전용 파일을 쓴다(`naver_draft.apply_account_slot`). 계정당 글 수는 `NAVER_MAX_POSTS`. 체크는 `config.json`의 `naver_accounts_enabled`, 블로그 아이디는 `naver-draft-automation/config.json`의 `blogId`/`blogId_2`/`blogId_3`.
+- `repo_size_monitor.py`: 깃허브 탭 업로드 저장소들과 네이버작업 탭 ①의 저장소 용량을 3일에 한 번(켤 때·업로드 성공 때 마지막 확인 `github_size_checked_at`에서 3일이 지났으면) 확인해 800MB·900MB에서 저장소마다 한 번씩 알린다. 알린 기록은 `config.json`의 `github_size_alerts`. 사용자는 알림을 받으면 새 저장소로 바꾼다.
 - 관리자 웹 로그인 정보는 `config.json`의 `admin_web_user` / `admin_web_pass`에서 읽는다 (비어 있으면 거부).
 
 ## 보안 관련 미해결 사항
