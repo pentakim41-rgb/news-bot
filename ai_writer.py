@@ -315,7 +315,24 @@ IMAGE_PROMPT_GUIDE = """
 - 프롬프트에 "text saying", "with title", "headline", "sign that reads" 같은 표현 사용 금지
 - 실존 유명인·정치인·연예인·브랜드 로고·상표 실물 묘사 금지
 
-[사람이 나올 때]
+[특정 인물이 중심인 기사 — 얼굴 없는 상징 장면]
+- 기사가 이름이 나오는 실존 인물(연예인·가수·배우·운동선수·정치인·기업인·일반인 등)을 중심으로 다루면
+  이미지 3장 모두 사람 없이, 그 사람의 직업과 해당 소제목 내용을 나타내는 장소·소품으로 묘사하세요.
+- 이 규칙은 아래 [사람이 나올 때]와 이미지 스타일의 인물 표현보다 우선합니다.
+- 프롬프트에 인물 이름(한글·영문)·별명·그룹명·팀명을 쓰지 말고, 얼굴·헤어스타일·체형 등 외모를 묘사하지 마세요.
+  "looks like", "resembling", "lookalike" 같은 닮은꼴 표현도 금지. 등번호·팀 로고·구단 엠블럼도 금지.
+- 피사체(Subject)는 사물로, 행동(Action)은 사물의 상태나 움직임(빛, 바람, 놓인 모습)으로 쓰세요.
+- 멀리 흐릿하게 보이는 관중처럼 누구인지 알 수 없는 군중은 배경으로 써도 됩니다.
+- 사건·사고·질병·사망·논란 기사는 사건 장면을 재현하지 말고, 차분하고 중립적인 사물·풍경으로 쓰세요.
+- 장면 예시 (그대로 베끼지 말고 기사 내용에 맞게 구체화):
+  · 축구 선수: a soccer ball and worn cleats on wet grass under stadium floodlights
+  · 야구 선수: a wooden bat and a plain helmet resting near home plate at sunset
+  · 가수: a microphone on a stand in a spotlight, blurred sea of glowing light sticks
+  · 배우: an empty director's chair beside a film camera on a quiet movie set
+  · 정치인·기업인: an empty podium with microphones, or an empty chair at a long conference table
+- 프롬프트에 "no people, no faces"를 넣으세요 (흐릿한 군중을 배경으로 쓸 때는 "no recognizable faces").
+
+[사람이 나올 때 — 특정 인물 기사가 아닐 때만]
 - 반드시 Korean person/people, East Asian features
 - 얼굴은 medium shot 이하, 표정과 몸짓으로 감정 전달 (텍스트 대신)
 
