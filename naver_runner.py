@@ -217,14 +217,42 @@ def read_naver_config_file() -> dict:
         return {}
 
 
-# 설정 내보내기/불러오기에 넣지 않는 네이버작업 키: 계정별 블로그 아이디.
-# 새 버전에서는 네이버작업 탭에서 직접 입력한다 (네이버 아이디·비밀번호도 내보내지 않는다).
-SETTINGS_EXCLUDED_NAVER_KEYS = frozenset(blog_id_key(slot) for slot in ACCOUNT_SLOTS)
+def export_account_ids() -> dict:
+    """설정 내보내기용: {"1": 네이버 아이디, ...}. 비밀번호는 담지 않는다.
+    저장된 아이디가 없으면(비밀번호 저장 없이 로그인) 로그인할 때 적어 둔 login_account.json의 아이디를 쓴다."""
+    ids = {}
+    for slot in ACCOUNT_SLOTS:
+        user_id = saved_credential_info(slot)[0]
+        if not user_id:
+            name = "login_account.json" if slot == 1 else f"login_account_{slot}.json"
+            try:
+                with open(os.path.join(NAVER_DIR, name), encoding="utf-8") as f:
+                    user_id = str(json.load(f).get("user_id", "")).strip()
+            except Exception:  # noqa: BLE001 — 없거나 깨졌으면 아이디를 모르는 것으로 본다
+                user_id = ""
+        if user_id:
+            ids[str(slot)] = user_id
+    return ids
 
 
-def strip_excluded_naver_keys(cfg: dict) -> dict:
-    """설정 내보내기/불러오기용: 블로그 아이디 키를 뺀 사본."""
-    return {k: v for k, v in (cfg or {}).items() if k not in SETTINGS_EXCLUDED_NAVER_KEYS}
+def import_account_ids(ids: dict) -> bool:
+    """설정 불러오기용: 계정별 네이버 아이디를 credentials.json(2번·3번은 credentials_2.json 등)에 적는다.
+    이미 같은 아이디가 있으면 저장된 비밀번호를 지키려고 그대로 두고, 다른 아이디면 비밀번호 없이 바꾼다.
+    하나라도 저장하지 못하면 False."""
+    ok = True
+    for slot in ACCOUNT_SLOTS:
+        user_id = str(ids.get(str(slot)) or "").strip()
+        if not user_id or saved_credential_info(slot)[0].lower() == user_id.lower():
+            continue
+        target = credentials_path(slot)
+        try:
+            tmp = target + ".newsbot.tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"user_id": user_id}, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, target)
+        except OSError:
+            ok = False
+    return ok
 
 
 def load_publish_delay() -> int:

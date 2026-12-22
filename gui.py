@@ -541,8 +541,8 @@ class MainApp(tk.Tk):
                    command=self._on_import_settings_clicked).pack(side="left", fill="x", expand=True, padx=(4, 0))
         ttk.Label(
             backup_box,
-            text="모든 탭의 설정(API 키, 깃허브, 네이버작업 등)과 오늘 네이버에\n"
-                 "쓴 글 기록을 파일 하나로 저장합니다. 새 버전에서 [불러오기]로\n"
+            text="모든 탭의 설정(API 키, 깃허브, 네이버 아이디·블로그 아이디 등)과\n"
+                 "오늘 네이버에 쓴 글 기록을 파일 하나로 저장합니다. 새 버전에서 [불러오기]로\n"
                  "그 파일을 고르면 다시 입력하지 않아도 되고, 오늘 쓴 글을\n"
                  "다시 쓰지 않습니다. API 키와 토큰이 들어 있으니\n"
                  "다른 사람에게 주지 마세요. (네이버 비밀번호는 담지 않습니다)",
@@ -582,9 +582,8 @@ class MainApp(tk.Tk):
             return
         try:
             config_manager.export_user_settings(
-                path, naver_runner.strip_excluded_naver_keys(naver_runner.read_naver_config_file()),
-                updater.APP_VERSION,
-                naver_runner.today_processed())
+                path, naver_runner.read_naver_config_file(), updater.APP_VERSION,
+                naver_runner.today_processed(), naver_runner.export_account_ids())
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("내보내기 실패", f"설정 파일을 저장하지 못했습니다.\n{e}")
             return
@@ -614,8 +613,7 @@ class MainApp(tk.Tk):
         if not path:
             return
         try:
-            settings, naver_cfg, naver_processed = config_manager.read_user_settings_file(path)
-            naver_cfg = naver_runner.strip_excluded_naver_keys(naver_cfg)  # 예전 파일의 블로그 아이디는 무시
+            settings, naver_cfg, naver_processed, naver_ids = config_manager.read_user_settings_file(path)
         except Exception as e:  # noqa: BLE001
             messagebox.showerror("불러오기 실패", f"설정 파일을 읽지 못했습니다.\n{e}")
             return
@@ -623,6 +621,11 @@ class MainApp(tk.Tk):
         lines = [f"프로그램 설정 {len(settings)}개 (API 키, 깃허브 업로드 등)"]
         if naver_cfg:
             lines.append(f"네이버작업 설정 (글 가져올 저장소: {naver_cfg.get('repo', '-')})")
+        for slot in naver_runner.ACCOUNT_SLOTS:
+            user_id = naver_ids.get(str(slot))
+            blog_id = naver_cfg.get(naver_runner.blog_id_key(slot))
+            if user_id or blog_id:
+                lines.append(f"네이버 {slot}번 계정 (아이디: {user_id or '-'}, 블로그 아이디: {blog_id or '-'})")
         if naver_processed:
             lines.append(f"오늘 네이버에 쓴 글 기록 {len(naver_processed)}개 (같은 글을 다시 쓰지 않도록)")
         if not messagebox.askyesno(
@@ -630,7 +633,7 @@ class MainApp(tk.Tk):
             "아래 설정으로 지금 설정을 덮어씁니다.\n\n" + "\n".join(lines) + "\n\n"
             "불러온 뒤 프로그램이 닫힙니다. 다시 실행하면 적용됩니다.\n"
             "(로그인 DB 설정은 이 버전의 값을 그대로 씁니다.\n"
-            " 네이버 아이디·비밀번호·블로그 아이디는 네이버작업 탭에서 다시 입력해 주세요.)\n\n"
+            " 네이버 비밀번호는 들어 있지 않으니 네이버작업 탭에서 입력하고 로그인해 주세요.)\n\n"
             "계속할까요?",
         ):
             return
@@ -643,6 +646,8 @@ class MainApp(tk.Tk):
         naver_failed = []
         if naver_cfg and not naver_runner.save_naver_config(naver_cfg):
             naver_failed.append(f"네이버작업 설정 ({naver_runner.NAVER_CONFIG_PATH})")
+        if naver_ids and not naver_runner.import_account_ids(naver_ids):
+            naver_failed.append("네이버 아이디 (네이버작업 탭에서 직접 입력해 주세요)")
         if naver_processed and not naver_runner.merge_processed(naver_processed):
             naver_failed.append(f"네이버에 쓴 글 기록 ({naver_runner.STATE_PATH})")
 

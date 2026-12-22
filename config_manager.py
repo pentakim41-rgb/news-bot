@@ -243,9 +243,10 @@ def _user_setting_keys() -> set:
 
 
 def export_user_settings(path: str, naver_config: dict | None = None, app_version: str = "",
-                         naver_processed: dict | None = None) -> list:
+                         naver_processed: dict | None = None, naver_account_ids: dict | None = None) -> list:
     """지금 설정을 파일 하나로 저장한다. naver_config는 naver-draft-automation/config.json 내용,
-    naver_processed는 오늘 네이버에 쓴 글 기록(state.json의 processed 중 오늘 것).
+    naver_processed는 오늘 네이버에 쓴 글 기록(state.json의 processed 중 오늘 것),
+    naver_account_ids는 계정별 네이버 아이디 {"1": 아이디, ...} (비밀번호는 담지 않는다).
     반환: 저장한 프로그램 설정 키 목록"""
     cfg = load_config()
     keys = sorted(k for k in _user_setting_keys() if k in cfg)
@@ -260,6 +261,7 @@ def export_user_settings(path: str, naver_config: dict | None = None, app_versio
         "settings": settings,
         "naver_config": dict(naver_config or {}),
         "naver_processed": dict(naver_processed or {}),
+        "naver_account_ids": dict(naver_account_ids or {}),
     }
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
@@ -268,8 +270,8 @@ def export_user_settings(path: str, naver_config: dict | None = None, app_versio
     return keys
 
 
-def read_user_settings_file(path: str) -> tuple[dict, dict, dict]:
-    """내보낸 설정 파일을 읽는다. 반환: (프로그램 설정, 네이버작업 설정, 네이버에 쓴 글 기록).
+def read_user_settings_file(path: str) -> tuple[dict, dict, dict, dict]:
+    """내보낸 설정 파일을 읽는다. 반환: (프로그램 설정, 네이버작업 설정, 네이버에 쓴 글 기록, 계정별 네이버 아이디).
     프로그램 설정은 비밀값이 풀린 상태이고, 불러올 수 있는 키만 남긴다.
     형식이 맞지 않으면 ValueError."""
     with open(path, "r", encoding="utf-8") as f:
@@ -279,14 +281,15 @@ def read_user_settings_file(path: str) -> tuple[dict, dict, dict]:
     raw = data.get("settings")
     naver = data.get("naver_config") or {}
     processed = data.get("naver_processed") or {}  # 예전 파일에는 없다
-    if not isinstance(raw, dict) or not isinstance(naver, dict) or not isinstance(processed, dict):
+    account_ids = data.get("naver_account_ids") or {}  # 예전 파일에는 없다
+    if not all(isinstance(d, dict) for d in (raw, naver, processed, account_ids)):
         raise ValueError("설정 파일 내용이 올바르지 않습니다.")
     allowed = _user_setting_keys()
     settings = {k: v for k, v in raw.items() if k in allowed}
     for key in _SECRET_KEYS:
         if key in settings:
             settings[key] = _decode(settings.get(key, "")) if settings.get(key) else ""
-    return settings, naver, processed
+    return settings, naver, processed, account_ids
 
 
 def apply_user_settings(settings: dict) -> None:

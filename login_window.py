@@ -349,7 +349,7 @@ class LoginWindow(tk.Tk):
                 import naver_runner
                 config_manager.export_user_settings(
                     settings_path, naver_runner.read_naver_config_file(), updater.APP_VERSION,
-                    naver_runner.today_processed())
+                    naver_runner.today_processed(), naver_runner.export_account_ids())
                 settings_note = (f"지금 설정도 함께 저장했습니다.\n{settings_path}\n"
                                  "새 버전에서 로그인한 뒤 ⚙ 설정 탭의 [📥 내 설정 불러오기]로\n"
                                  "이 파일을 고르면 설정을 다시 입력하지 않아도 됩니다.")
