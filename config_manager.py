@@ -9,6 +9,7 @@ API 키는 base64로 가볍게 인코딩해서 저장하고(완전한 암호화�
 
 import json
 import os
+import re
 import sys
 import base64
 
@@ -76,6 +77,10 @@ DEFAULT_CONFIG = {
     "github_upload_repo1": "",
     "github_upload_repo2": "",
     "github_upload_repo3": "",
+    # 이 프로그램(news-bot) 소스를 푸시할 저장소 / 릴리스를 올리고 새 버전을 확인할 저장소 ("아이디/저장소").
+    # 비어 있으면 이 기본값을 쓴다 (get_program_repo)
+    "program_push_repo": "pentakim41-rgb/news-bot",
+    "program_release_repo": "pentakim41-rgb/news-bot",
     # 예전 설정: 깃허브 업로드 성공 후 네이버작업 자동 실행. 이제 쓰지 않고, 예전 config를 읽을 때만 본다.
     "naver_auto_run_after_upload": True,
     # 네이버작업 탭 '네이버에 글 쓰는 방법': interval(확인 간격) / manual(수동).
@@ -165,6 +170,20 @@ def get_github_upload_config() -> dict:
     }
 
 
+def parse_repo(text: str) -> str:
+    """"아이디/저장소" 또는 깃허브 주소를 "아이디/저장소"로 바꾼다. 형식이 틀리면 ""."""
+    text = re.sub(r"^(?:https?://)?(?:www\.)?github\.com/", "", (text or "").strip(), flags=re.IGNORECASE)
+    text = re.sub(r"\.git$", "", text.rstrip("/"))
+    m = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9-]{0,38})/([A-Za-z0-9._-]{1,100})", text)
+    return text if m and m.group(2) not in (".", "..") else ""
+
+
+def get_program_repo(kind: str) -> str:
+    """이 프로그램의 저장소 "아이디/저장소". kind: "push"(소스 푸시) / "release"(릴리스·업데이트 확인)."""
+    key = f"program_{kind}_repo"
+    return parse_repo(str(load_config().get(key) or "")) or DEFAULT_CONFIG[key]
+
+
 def _encode(raw: str) -> str:
     if not raw:
         return ""
@@ -228,12 +247,16 @@ USER_SETTINGS_FILENAME = "news-bot_내설정.json"
 # 내보내지 않는(불러와도 무시하는) 키.
 # - 로그인 DB(github_login_*)는 관리자가 배포판 config에 넣어 주는 값이라 새 배포판 값을 그대로 쓴다
 #   (예전 토큰이 폐기됐을 수 있다).
+# - 프로그램 푸시·릴리스 저장소(program_*)는 소스로 실행할 때만 내보내고 불러온다. 배포용 exe에서는
+#   새 배포판 값을 쓴다 (예전 파일이 업데이트 확인 저장소를 옛 저장소로 되돌리지 않게).
 # - 프로그램 로그인 저장값, 예약된 자동종료 시각은 설정 파일에 담지 않는다.
 USER_SETTINGS_EXCLUDED_KEYS = {
     "github_login_owner", "github_login_repo", "github_login_token",
     "saved_id", "saved_pw",
     "auto_shutdown_at",
 }
+if getattr(sys, "frozen", False):
+    USER_SETTINGS_EXCLUDED_KEYS |= {"program_push_repo", "program_release_repo"}
 # 파일에 평문으로 남지 않도록 config.json과 같은 방식(base64)으로 적는 키
 _SECRET_KEYS = ("text_ai_api_key", "image_ai_api_key") + _GITHUB_TOKEN_KEYS
 

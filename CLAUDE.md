@@ -24,8 +24,14 @@
 
 버전 비교(`updater.is_newer`)는 이름 속 숫자로 하므로 나중 시각이 새 버전이고, 예전 `v1.0.3` exe도 새 형식을 새 버전으로 인식한다. 화면 표시는 `updater.display_version()`을 쓴다.
 
+**저장소:** 깃허브 탭 ③(소스로 실행할 때만 보이고 배포용 exe에는 숨김, `gui.SHOW_PROGRAM_REPOS`)에서 정한 값(`config.json`의 `program_push_repo`, `program_release_repo`)을 쓴다. 시작할 때 읽어서 사용자에게 알린다:
+`PUSH_REPO=$(python -c "import config_manager as c; print(c.get_program_repo('push'))")`, `RELEASE_REPO=$(python -c "import config_manager as c; print(c.get_program_repo('release'))")`.
+- `config_배포용.json`의 `program_release_repo`를 `RELEASE_REPO`와 같게 맞춘다. 안 맞추면 배포판이 예전 저장소에서 새 버전을 찾는다.
+- 릴리스 저장소는 Public이어야 한다 (업데이트 확인이 토큰 없이 읽는다).
+- 이미 배포된 exe는 자기 config의 저장소(없으면 `pentakim41-rgb/news-bot`)를 계속 본다. 릴리스 저장소를 바꾸면 사용자에게 이 점을 알린다.
+
 1. **버전 정하기:** `NAME="news-bot_$(date +%Y%m%d%H%M)"`. `updater.py`의 `APP_VERSION`을 `NAME`으로 바꾼다. 안 맞추면 로그인 창의 업데이트 알림이 잘못 표시된다.
-2. **커밋·푸시·태그:** `git add -A` 후 비밀 패턴 검사 → 커밋 (`$NAME: 요약`) → `git push origin main` → `git tag $NAME` → `git push origin $NAME`.
+2. **커밋·푸시·태그:** `git add -A` 후 비밀 패턴 검사 → 커밋 (`$NAME: 요약`) → `git push https://github.com/$PUSH_REPO.git main` → `git tag $NAME` → `git push https://github.com/$PUSH_REPO.git $NAME`.
 3. **빌드 (exe 2개):**
    - `python -m PyInstaller --noconfirm "네이버블로그AI자동글쓰기.spec"` → `dist/네이버블로그AI자동글쓰기.exe`
    - `python -m PyInstaller --noconfirm naver_draft.spec` → `dist/naver_draft.exe` (네이버작업 탭용. 시작 파일은 `naver-draft-automation/naver_draft_exe.py`)
@@ -41,16 +47,16 @@
    - 메인 exe를 exe로 실행할 때 `naver_draft.exe`가 있으면 그것을 실행하고, 없으면 `python naver_draft.py`로 실행한다 (`naver_runner.use_exe`). 소스로 실행할 때는 항상 python이다.
    - 이전 버전 스테이징 폴더가 있으면 이름을 바꿔 재사용하고 exe 2개와 config만 교체한다. 예전 이름의 메인 exe(`네이트뉴스AI블로그.exe`, 202612202120까지 쓰던 이름)가 남아 있으면 지운다.
    - 결과: 프로젝트 폴더 최상위 `$NAME.zip`. 압축 후 손상 검사와 config 재검사를 한다.
-6. **GitHub 릴리스:** `gh release create $NAME $NAME.zip --title $NAME --notes-file <파일>`. 릴리스 설명에 적는 파일 이름도 같은 이름으로 쓴다.
+6. **GitHub 릴리스:** `gh release create $NAME $NAME.zip -R $RELEASE_REPO --title $NAME --notes-file <파일>`. 릴리스 설명에 적는 파일 이름도 같은 이름으로 쓴다.
    - 한글 여러 줄 설명은 `--notes`로 넘기면 깨지므로 반드시 `--notes-file`을 쓴다.
    - Git Bash에서는 `gh`가 PATH에 없을 수 있다: `"/c/Program Files/GitHub CLI/gh.exe"`.
 7. **정리 (항상):**
-   - **GitHub 릴리스는 최근 2개만** 남기고 삭제한다: `gh release delete <tag> --yes`. git 태그는 지우지 않는다(`--cleanup-tag` 쓰지 않음).
+   - **GitHub 릴리스는 최근 2개만** 남기고 삭제한다: `gh release delete <tag> -R $RELEASE_REPO --yes`. git 태그는 지우지 않는다(`--cleanup-tag` 쓰지 않음).
    - **프로젝트 폴더의 `news-bot_*.zip`은 최신 3개만** 남기고 삭제한다. 이름의 시각 순으로 판단한다.
    - 무엇을 지웠는지 사용자에게 보고한다.
 
 ## 알아둘 구조
-- `updater.py`: GitHub 최신 릴리스 조회 및 zip 다운로드. 첨부 파일 중 `.zip`이면 이름과 관계없이 받는다. 로그인 창 상단의 "현재 버전 / 최신 버전 [다운로드]"가 사용한다.
+- `updater.py`: 깃허브 탭 ③ '릴리스할 저장소'의 GitHub 최신 릴리스 조회 및 zip 다운로드. 첨부 파일 중 `.zip`이면 이름과 관계없이 받는다. 로그인 창 상단의 "현재 버전 / 최신 버전 [다운로드]"가 사용한다.
 - `google_trends_scraper.py`: 구글 트렌드 RSS(`trends.google.co.kr/trending/rss`)가 1순위, 실패 시 Playwright 화면 수집. 제목에 한글이 없는 기사는 제외한다.
 - 썸네일 스타일 "텍스트 썸네일"은 AI 이미지 생성 없이 `thumbnail_maker`로 제목 PNG를 만든다.
 - AI 이미지 스타일은 글마다 이미지를 최대 3장 만든다. `ai_writer`가 소제목 1~3번째에 맞춘 `image_prompts` 3개를 받고, `html_builder`가 N번째 이미지를 N번째 `##` 소제목 아래에 넣는다. 1번째 이미지만 실패 시 텍스트 썸네일로 대신하고, 2·3번째는 실패하면 뺀다(`generate_thumbnail(allow_fallback=False)`).

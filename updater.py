@@ -15,11 +15,19 @@ import os
 import re
 import requests
 
-APP_VERSION = "news-bot_202612231314"
-GITHUB_REPO = "pentakim41-rgb/news-bot"
-LATEST_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
-RELEASES_PAGE = f"https://github.com/{GITHUB_REPO}/releases/latest"
+import config_manager
+
+APP_VERSION = "news-bot_202612242250"
 _ALLOWED_HOSTS = ("github.com", "githubusercontent.com")
+
+
+def release_repo() -> str:
+    """새 버전을 확인할 저장소 "아이디/저장소" (깃허브 탭 ③ '릴리스할 저장소')."""
+    return config_manager.get_program_repo("release")
+
+
+def releases_page() -> str:
+    return f"https://github.com/{release_repo()}/releases/latest"
 
 
 def _version_tuple(text: str) -> tuple:
@@ -49,7 +57,7 @@ def fetch_latest_release(timeout: int = 10) -> dict:
     실패하면 예외를 그대로 던진다(호출하는 쪽에서 처리).
     """
     resp = requests.get(
-        LATEST_API,
+        f"https://api.github.com/repos/{release_repo()}/releases/latest",
         headers={"Accept": "application/vnd.github+json", "User-Agent": "news-bot-updater"},
         timeout=timeout,
     )
@@ -66,7 +74,7 @@ def fetch_latest_release(timeout: int = 10) -> dict:
         "asset_name": asset["name"] if asset else "",
         "asset_url": asset["browser_download_url"] if asset else "",
         "asset_size": asset.get("size", 0) if asset else 0,
-        "page": data.get("html_url", RELEASES_PAGE),
+        "page": data.get("html_url") or releases_page(),
     }
 
 

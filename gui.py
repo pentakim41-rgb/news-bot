@@ -11,6 +11,7 @@ import json
 import os
 import queue
 import re
+import sys
 import threading
 import time
 import webbrowser
@@ -39,6 +40,9 @@ from input_windows import (
 
 GITHUB_UPLOAD_LOG_PATH = "github_uploaded_log.json"  # 업로드 완료된 html 경로를 기록해두는 파일
 MESSAGE_BOARD_APP_NAME = "네이버블로그AI자동글쓰기"  # 메세지 게시판에 '어느 프로그램에서 온 글인지' 표시되는 이름
+
+# 깃허브 탭 '③ 프로그램 저장소'(푸시·릴리스)를 보일지. 배포용 exe에서는 숨긴다.
+SHOW_PROGRAM_REPOS = not getattr(sys, "frozen", False)
 
 HOURS = [str(h) for h in range(0, 24)]          # 0~23시 (24시간제)
 MINUTES = ["00", "10", "20", "30", "40", "50"]  # 10분 단위
@@ -841,7 +845,8 @@ class MainApp(tk.Tk):
             show.pack(fill="both", expand=True)
 
     def _build_github_panel(self, parent):
-        box = ttk.Frame(parent, padding=12)
+        _, scroll_frame = self._build_scrollable_panel(parent)
+        box = ttk.Frame(scroll_frame, padding=12)
         box.pack(fill="both", expand=True)
 
         ttk.Label(
@@ -881,9 +886,40 @@ class MainApp(tk.Tk):
         self.github_upload_repo3_entry = ttk.Entry(repo_box, width=42)
         self.github_upload_repo3_entry.pack(fill="x")
 
+        # 푸시·릴리스 저장소 칸은 소스로 실행할 때만 보인다 (배포용 exe에는 없음)
+        self.program_repo_entries = {}
+        if SHOW_PROGRAM_REPOS:
+            self._build_program_repo_box(box)
+
         btn_box = ttk.Frame(box, padding=(0, 12))
         btn_box.pack(fill="x")
-        ttk.Button(btn_box, text="💾 업로드 설정 저장", command=self._on_github_save_clicked).pack(fill="x", pady=4)
+        ttk.Button(btn_box, text="💾 깃허브 설정 저장", command=self._on_github_save_clicked).pack(fill="x", pady=4)
+
+    def _build_program_repo_box(self, box):
+        program_box = ttk.LabelFrame(box, text="③ 프로그램 저장소 (관리자용)", padding=10)
+        program_box.pack(fill="x", pady=6)
+
+        ttk.Label(program_box, text="푸시할 저장소 (아이디/저장소)").pack(anchor="w")
+        self.program_push_repo_entry = ttk.Entry(program_box, width=42)
+        self.program_push_repo_entry.pack(fill="x", pady=(0, 6))
+
+        ttk.Label(program_box, text="릴리스할 저장소 (아이디/저장소)").pack(anchor="w")
+        self.program_release_repo_entry = ttk.Entry(program_box, width=42)
+        self.program_release_repo_entry.pack(fill="x", pady=(0, 6))
+
+        ttk.Label(
+            program_box,
+            text="이 프로그램의 소스와 새 버전을 올리는 저장소입니다.\n"
+                 "로그인 창의 최신 버전 확인·다운로드도\n"
+                 "릴리스할 저장소(Public)에서 합니다.\n"
+                 "비우고 저장하면 기본 저장소로 돌아갑니다.",
+            foreground="#666",
+            justify="left",
+        ).pack(anchor="w")
+        self.program_repo_entries = {
+            "program_push_repo": self.program_push_repo_entry,
+            "program_release_repo": self.program_release_repo_entry,
+        }
 
     def _build_uploaded_list_panel(self, parent):
         outer = ttk.Frame(parent, padding=12)
@@ -2049,7 +2085,20 @@ class MainApp(tk.Tk):
         save_upload_log(GITHUB_UPLOAD_LOG_PATH, uploaded_dict)
 
     def _on_github_save_clicked(self):
+        program_repos = {}
+        names = {"program_push_repo": "푸시할 저장소", "program_release_repo": "릴리스할 저장소"}
+        for key, entry in self.program_repo_entries.items():  # 배포용 exe에서는 비어 있어 저장값을 건드리지 않는다
+            name = names[key]
+            typed = entry.get().strip()
+            repo = config_manager.parse_repo(typed) if typed else config_manager.DEFAULT_CONFIG[key]
+            if not repo:
+                messagebox.showwarning(
+                    "확인", f"{name}를 '아이디/저장소' 형식으로 입력해주세요.\n(예: myid/news-bot)")
+                return
+            program_repos[key] = repo
+
         cfg = config_manager.load_config()
+        cfg.update(program_repos)
 
         new_token = self.github_upload_token_entry.get().strip()
         if new_token:
@@ -2063,13 +2112,19 @@ class MainApp(tk.Tk):
         config_manager.save_config(cfg)
         self.config_data = config_manager.load_config()
 
+        self._show_program_repos(self.config_data)
         self.github_upload_token_entry.delete(0, tk.END)
         self.github_upload_token_mask_label.config(
             text=f"현재 저장된 토큰: {config_manager.mask_key(self.config_data.get('github_upload_token', ''))}")
 
         self._refresh_naver_mode_ui()  # 업로드 저장소가 바뀌면 '업로드 후 진행'을 고를 수 있는지 달라진다
-        self._append_log("[깃허브] 업로드 설정 저장 완료.")
-        messagebox.showinfo("저장 완료", "본인 GitHub 업로드 설정이 저장되었습니다.")
+        self._append_log("[깃허브] 깃허브 설정 저장 완료.")
+        messagebox.showinfo("저장 완료", "깃허브 설정이 저장되었습니다.")
+
+    def _show_program_repos(self, cfg: dict):
+        for key, entry in self.program_repo_entries.items():
+            entry.delete(0, tk.END)
+            entry.insert(0, cfg.get(key) or config_manager.DEFAULT_CONFIG[key])
 
     # ---------------------------------------------------------- 값 로딩/저장
     def _load_values_into_widgets(self):
@@ -2125,6 +2180,7 @@ class MainApp(tk.Tk):
         self.github_upload_repo1_entry.insert(0, cfg.get("github_upload_repo1", ""))
         self.github_upload_repo2_entry.insert(0, cfg.get("github_upload_repo2", ""))
         self.github_upload_repo3_entry.insert(0, cfg.get("github_upload_repo3", ""))
+        self._show_program_repos(cfg)
         self.github_upload_token_mask_label.config(
             text=f"현재 저장된 토큰: {config_manager.mask_key(cfg.get('github_upload_token', ''))}")
 

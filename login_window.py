@@ -301,7 +301,7 @@ class LoginWindow(tk.Tk):
             return
         if not info.get("asset_url"):
             if messagebox.askyesno("다운로드", "이 릴리스에 다운로드 파일이 없습니다.\n릴리스 페이지를 브라우저로 열까요?"):
-                webbrowser.open(info.get("page") or updater.RELEASES_PAGE)
+                webbrowser.open(info.get("page") or updater.releases_page())
             return
         if not updater.is_newer(info["version"]):
             if not messagebox.askyesno(

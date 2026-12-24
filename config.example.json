@@ -28,6 +28,8 @@
   "github_upload_repo1": "",
   "github_upload_repo2": "",
   "github_upload_repo3": "",
+  "program_push_repo": "pentakim41-rgb/news-bot",
+  "program_release_repo": "pentakim41-rgb/news-bot",
   "naver_auto_run_after_upload": true,
   "naver_write_mode": "",
   "naver_source_check_minutes": 0,
