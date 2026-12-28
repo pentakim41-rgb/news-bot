@@ -9,6 +9,7 @@ gui.py
 
 import json
 import os
+from datetime import datetime, timedelta
 import queue
 import re
 import sys
@@ -43,6 +44,8 @@ MESSAGE_BOARD_APP_NAME = "네이버블로그AI자동글쓰기"  # 메세지 게�
 
 # 깃허브 탭 '③ 프로그램 저장소'(푸시·릴리스)를 보일지. 배포용 exe에서는 숨긴다.
 SHOW_PROGRAM_REPOS = not getattr(sys, "frozen", False)
+# 블로그글 수정 탭을 쓸 수 있는지. False면 탭 이름은 흐리게 보이고 눌러도 열리지 않는다.
+BLOG_EDIT_TAB_ENABLED = False
 
 HOURS = [str(h) for h in range(0, 24)]          # 0~23시 (24시간제)
 MINUTES = ["00", "10", "20", "30", "40", "50"]  # 10분 단위
@@ -78,6 +81,12 @@ EXPOSURE_STRATEGIES = [
     ("홈판", "홈피드 노출 — 후킹·체류·완독률·클릭 유도 최적화"),
     ("GEO", "AI 인용 — ChatGPT·Perplexity 등 생성형 AI 인용 최적화"),
 ]
+
+# 네이버작업 탭 계정 저장소의 주제를 고르지 않았을 때 드롭박스에 보이는 글자 (저장값은 "")
+NAVER_NO_TOPIC = "주제 선택"
+# 드롭박스에 보이는 "1. 여행 (Travel)" → 저장하는 주제 이름 "여행" (순서가 바뀌어도 저장값은 그대로 맞는다)
+NAVER_TOPIC_LABELS = {f"{i}. {name} ({english})": name
+                      for i, (name, english) in enumerate(naver_runner.REPO_TOPICS.items(), 1)}
 
 # 네이버작업 탭 '깃허브 확인후 블로그에 글쓰기 간격'(분)
 NAVER_CHECK_MINUTES = [10, 20, 30, 40, 50, 60]
@@ -145,7 +154,7 @@ LEGACY_IMAGE_MODELS = {
 class MainApp(tk.Tk):
     def __init__(self, login_user: str = ""):
         super().__init__()
-        self.title("네이트 뉴스 AI 블로그 자동 생성기")
+        self.title(updater.APP_NAME)
         self.login_user = login_user  # 메세지 게시판 글쓰기 이름 칸에 미리 넣을 로그인 아이디
 
         self.config_data = config_manager.load_config()
@@ -265,14 +274,18 @@ class MainApp(tk.Tk):
         github_tab = ttk.Frame(settings_notebook)
         uploaded_tab = ttk.Frame(settings_notebook)
         naver_tab = ttk.Frame(settings_notebook)
+        blog_edit_tab = ttk.Frame(settings_notebook)
         settings_notebook.add(settings_tab, text="⚙ 설정")
         settings_notebook.add(api_tab, text="🔑 API설정")
         settings_notebook.add(github_tab, text="🐙 깃허브")
         settings_notebook.add(uploaded_tab, text="📋 업로드된 글")
         settings_notebook.add(naver_tab, text="네이버작업")
+        settings_notebook.add(blog_edit_tab, text="블로그글 수정",
+                              state="normal" if BLOG_EDIT_TAB_ENABLED else "disabled")
         settings_notebook.select(settings_tab)
         self.settings_notebook = settings_notebook
         self.naver_tab_frame = naver_tab
+        self.blog_edit_tab_frame = blog_edit_tab
 
         # 탭 줄 맨 오른쪽 끝에 [메세지] 버튼 (누르면 웹 게시판이 브라우저로 열림)
         message_board.add_to_notebook(
@@ -286,6 +299,7 @@ class MainApp(tk.Tk):
         self._build_github_panel(github_tab)
         self._build_uploaded_list_panel(uploaded_tab)
         self._build_naver_panel(naver_tab)
+        self._build_blog_edit_panel(blog_edit_tab)
         self._build_log_panel(log_frame)
 
     def _build_scrollable_panel(self, parent):
@@ -624,12 +638,14 @@ class MainApp(tk.Tk):
 
         lines = [f"프로그램 설정 {len(settings)}개 (API 키, 깃허브 업로드 등)"]
         if naver_cfg:
-            lines.append(f"네이버작업 설정 (글 가져올 저장소: {naver_cfg.get('repo', '-')})")
+            lines.append("네이버작업 설정 (발행 옵션 등)")
         for slot in naver_runner.ACCOUNT_SLOTS:
             user_id = naver_ids.get(str(slot))
             blog_id = naver_cfg.get(naver_runner.blog_id_key(slot))
             if user_id or blog_id:
-                lines.append(f"네이버 {slot}번 계정 (아이디: {user_id or '-'}, 블로그 아이디: {blog_id or '-'})")
+                repo = naver_runner.source_repo_name(slot, naver_cfg)
+                lines.append(f"네이버 {slot}번 계정 (아이디: {user_id or '-'}, 블로그 아이디: {blog_id or '-'}, "
+                             f"저장소: {repo or '-'})")
         if naver_processed:
             lines.append(f"오늘 네이버에 쓴 글 기록 {len(naver_processed)}개 (같은 글을 다시 쓰지 않도록)")
         if not messagebox.askyesno(
@@ -816,7 +832,7 @@ class MainApp(tk.Tk):
     def _build_log_panel(self, parent):
         # 오른쪽 로그 칸은 두 개를 겹쳐 두고, 왼쪽에서 연 탭에 따라 하나만 보여 준다.
         # - 실시간 로그: 글 생성·업로드 등 (네이버작업 기록은 넣지 않는다)
-        # - 네이버작업 로그: 네이버작업 탭을 열었을 때만 보인다
+        # - 네이버작업 로그: 네이버작업 탭이나 블로그글 수정 탭을 열었을 때만 보인다
         self.main_log_frame = ttk.Frame(parent)
         ttk.Label(self.main_log_frame, text="실시간 로그", font=("", 12, "bold")).pack(anchor="w")
         self.log_text = scrolledtext.ScrolledText(
@@ -833,9 +849,10 @@ class MainApp(tk.Tk):
         self.settings_notebook.bind("<<NotebookTabChanged>>", self._on_settings_tab_changed)
 
     def _on_settings_tab_changed(self, _event=None):
-        """네이버작업 탭을 열면 네이버작업 로그를, 다른 탭을 열면 실시간 로그를 보여 준다."""
+        """네이버작업 탭이나 블로그글 수정 탭을 열면 네이버작업 로그를, 다른 탭을 열면 실시간 로그를 보여 준다."""
         try:
-            naver_open = self.settings_notebook.select() == str(self.naver_tab_frame)
+            naver_open = self.settings_notebook.select() in (
+                str(self.naver_tab_frame), str(self.blog_edit_tab_frame))
         except tk.TclError:
             return
         show, hide = ((self.naver_log_frame, self.main_log_frame) if naver_open
@@ -961,18 +978,20 @@ class MainApp(tk.Tk):
         self.uploaded_path_map = {}      # treeview row id -> html 원본 경로
         self._refresh_uploaded_list()
 
-        # --- 아래: 외부에서 수정한 리스트 (네이버작업 탭 ①의 저장소에 있는 글) ---
+        # --- 아래: 외부에서 수정한 리스트 (네이버작업 탭 계정들의 저장소에 있는 글) ---
         ext_box = ttk.LabelFrame(outer, text="외부에서 수정한 리스트", padding=8)
         ext_box.pack(fill="both", expand=True, pady=(6, 0))
         self.external_info_label = ttk.Label(ext_box, text="", foreground="#666", justify="left")
         self.external_info_label.pack(anchor="w", pady=(0, 4))
 
-        ext_columns = ("title", "posted_at", "naver")
+        ext_columns = ("title", "repo", "posted_at", "naver")
         self.external_tree = ttk.Treeview(ext_box, columns=ext_columns, show="headings", height=9)
         self.external_tree.heading("title", text="제목")
+        self.external_tree.heading("repo", text="저장소")
         self.external_tree.heading("posted_at", text="올린 시각")
         self.external_tree.heading("naver", text="네이버")
         self.external_tree.column("title", width=180)
+        self.external_tree.column("repo", width=100)
         self.external_tree.column("posted_at", width=110)
         self.external_tree.column("naver", width=90)
         self.external_tree.pack(fill="both", expand=True)
@@ -986,8 +1005,9 @@ class MainApp(tk.Tk):
         ttk.Button(ext_btn_row, text="🗑 선택 삭제", command=self._on_delete_external_item).pack(
             side="left", fill="x", expand=True, padx=(4, 0))
 
-        self.external_posts = []         # 마지막으로 받아온 글 목록 (naver_runner.list_source_posts)
-        self.external_repo = ""          # 그 목록을 받아온 저장소 "아이디/저장소"
+        self.external_posts = []         # 마지막으로 받아온 글 목록 (naver_runner.list_source_posts + "repo")
+        self.external_repos = []         # 그 목록을 받아온 저장소 ["아이디/저장소", ...]
+        self.external_errors = []        # 목록을 받지 못한 저장소와 이유
         self.external_row_map = {}       # treeview row id -> 글 정보
         self._external_loading = False
         self._refresh_external_list()
@@ -1001,56 +1021,60 @@ class MainApp(tk.Tk):
         return f"{repo}/{name}"
 
     def _refresh_external_list(self):
-        """네이버작업 탭 ①의 저장소에서 글 목록을 다시 받아온다 (네트워크는 별도 스레드에서)."""
+        """네이버작업 탭 계정들의 저장소에서 글 목록을 다시 받아온다 (네트워크는 별도 스레드에서)."""
         if self._external_loading:
             return
-        repo = naver_runner.source_repo_name()
-        if not repo:
+        repos = naver_runner.source_repo_names()
+        if not repos:
             # 저장소를 저장한 적이 없다 (배포판 첫 실행). 관리자 저장소 글을 보여 주지 않는다.
             self.external_posts = []
-            self.external_repo = ""
+            self.external_repos = []
+            self.external_errors = []
             for row in self.external_tree.get_children():
                 self.external_tree.delete(row)
             self.external_row_map = {}
             self.external_info_label.config(
-                text="네이버작업 탭에서 글 가져올 저장소(본인 깃허브)를 넣고 💾 설정 저장을 누르면\n"
+                text="네이버작업 탭에서 계정의 저장소 이름(본인 깃허브)을 넣고 💾 설정 저장을 누르면\n"
                      "그 저장소의 글이 여기에 보입니다.",
                 foreground="#666")
             return
         self._external_loading = True
         self.external_refresh_button.state(["disabled"])
-        self.external_info_label.config(text=f"{repo} 에서 글 목록을 불러오는 중…", foreground="#666")
+        self.external_info_label.config(text=f"{', '.join(repos)} 에서 글 목록을 불러오는 중…", foreground="#666")
         token = config_manager.get_github_upload_config().get("token", "")
 
         result = {}
 
         def work():
             # 화면(tkinter)은 건드리지 않고 결과만 남긴다. 화면 갱신은 _wait_external_result가 한다.
-            try:
-                result["posts"], result["error"] = naver_runner.list_source_posts(token or ""), ""
-            except Exception as e:  # noqa: BLE001 — 화면에 이유를 보여 준다
-                result["posts"], result["error"] = None, str(e)
+            posts, errors = [], []
+            for repo in repos:
+                try:
+                    posts += [{**p, "repo": repo} for p in naver_runner.list_source_posts(repo, token or "")]
+                except Exception as e:  # noqa: BLE001 — 화면에 이유를 보여 준다
+                    errors.append(f"{repo}: {str(e)[:120]}")
+            posts.sort(key=lambda p: p["name"])
+            result["posts"], result["errors"] = posts, errors
             result["done"] = True
 
         threading.Thread(target=work, daemon=True).start()
-        self.after(200, lambda: self._wait_external_result(repo, result))
+        self.after(200, lambda: self._wait_external_result(repos, result))
 
-    def _wait_external_result(self, repo: str, result: dict):
+    def _wait_external_result(self, repos: list, result: dict):
         if not result.get("done"):
-            self.after(200, lambda: self._wait_external_result(repo, result))
+            self.after(200, lambda: self._wait_external_result(repos, result))
             return
-        self._on_external_loaded(repo, result["posts"], result["error"])
+        self._on_external_loaded(repos, result["posts"], result["errors"])
 
-    def _on_external_loaded(self, repo: str, posts, error: str):
+    def _on_external_loaded(self, repos: list, posts: list, errors: list):
         self._external_loading = False
         self.external_refresh_button.state(["!disabled"])
-        if posts is None:
-            self.external_info_label.config(
-                text=f"{repo} 목록을 불러오지 못했습니다: {error[:120]}", foreground="#c00")
-            return
         self.external_posts = posts
-        self.external_repo = repo
+        self.external_repos = repos
+        self.external_errors = errors
         self._fill_external_tree()
+        if naver_runner.source_repo_names() != repos:
+            self._refresh_external_list()  # 불러오는 사이에 저장소 설정이 바뀌었다
 
     def _fill_external_tree(self):
         """받아온 목록을 화면에 채운다. 네이버 상태는 처리 기록(state.json)을 다시 읽어 표시한다."""
@@ -1062,22 +1086,25 @@ class MainApp(tk.Tk):
         shown = 0
         for post in reversed(self.external_posts):  # 최신 글이 위로
             name = post["name"]
-            if self._external_key(self.external_repo, name) in hidden:
+            if self._external_key(post["repo"], name) in hidden:
                 continue
             stamp = name[:15]  # YYYYMMDD_HHMMSS
             posted_at = f"{stamp[:4]}-{stamp[4:6]}-{stamp[6:8]} {stamp[9:11]}:{stamp[11:13]}"
             row_id = self.external_tree.insert(
                 "", "end",
-                values=(naver_runner._title_from_folder(name), posted_at,
+                values=(naver_runner._title_from_folder(name), post["repo"].partition("/")[2], posted_at,
                         naver_runner.processed_status_text(processed.get(name))),
             )
             self.external_row_map[row_id] = post
             shown += 1
         hidden_count = len(self.external_posts) - shown
-        text = f"{self.external_repo} 의 글 {len(self.external_posts)}개"
+        text = f"{', '.join(self.external_repos)} 의 글 {len(self.external_posts)}개"
         if hidden_count:
             text += f" (목록에서 지운 {hidden_count}개 제외)"
-        self.external_info_label.config(text=text + f" · {time.strftime('%H:%M')} 기준", foreground="#666")
+        text += f" · {time.strftime('%H:%M')} 기준"
+        if self.external_errors:
+            text += "\n불러오지 못한 저장소 — " + "\n".join(self.external_errors)
+        self.external_info_label.config(text=text, foreground="#c00" if self.external_errors else "#666")
 
     def _on_external_item_double_click(self, _event):
         selected = self.external_tree.selection()
@@ -1088,10 +1115,10 @@ class MainApp(tk.Tk):
             return
         if post.get("html_path"):
             # 원본 리스트처럼 HTML을 화면으로 보여 준다
-            webbrowser.open(naver_runner.source_preview_url(post["html_path"]))
+            webbrowser.open(naver_runner.source_preview_url(post["repo"], post["html_path"]))
         else:
             # 폴더 안에 HTML이 없으면 깃허브 폴더를 연다
-            webbrowser.open(naver_runner.source_web_url(post["path"]))
+            webbrowser.open(naver_runner.source_web_url(post["repo"], post["path"]))
 
     def _on_delete_external_item(self):
         selected = self.external_tree.selection()
@@ -1110,7 +1137,7 @@ class MainApp(tk.Tk):
         for row_id in selected:
             post = self.external_row_map.get(row_id)
             if post:
-                key = self._external_key(self.external_repo, post["name"])
+                key = self._external_key(post["repo"], post["name"])
                 if key not in hidden:
                     hidden.append(key)
         cfg["external_list_hidden"] = hidden
@@ -1187,7 +1214,7 @@ class MainApp(tk.Tk):
 
         ttk.Label(
             box,
-            text="①의 깃허브 저장소에서 글을 가져와 네이버 블로그에 씁니다\n"
+            text="계정마다 정한 깃허브 저장소에서 글을 가져와 네이버 블로그에\n씁니다 "
                  "(naver_draft.py). 언제 쓸지는 ③에서 하나만 고르세요.\n"
                  "다른 탭과 따로 움직이며, 이 탭의 버튼으로만 조작합니다.\n"
                  "이 탭을 열면 오른쪽 로그 칸에 네이버작업 로그만 보입니다.",
@@ -1195,51 +1222,46 @@ class MainApp(tk.Tk):
             justify="left",
         ).pack(anchor="w", pady=(0, 10))
 
-        # ① 글을 가져올 깃허브 저장소 — naver-draft-automation/config.json의 repo ("아이디/저장소").
+        # ① 글을 가져올 깃허브 아이디 (모든 계정 공통). 저장소 이름은 ②의 계정마다 따로 넣는다.
         # 깃허브 탭의 업로드 저장소와 따로 정할 수 있다. 토큰은 깃허브 탭의 업로드 토큰을 같이 쓴다.
-        source_box = ttk.LabelFrame(box, text="① 글 가져올 깃허브 저장소", padding=10)
+        source_box = ttk.LabelFrame(box, text="① 글 가져올 깃허브 아이디 (모든 계정 공통)", padding=10)
         source_box.pack(fill="x", pady=6)
         ttk.Label(
             source_box,
-            text="네이버에 쓸 글을 이 저장소의 posts 폴더에서 가져옵니다.\n"
+            text="저장소 이름은 아래 ②의 계정마다 따로 넣습니다.\n"
+                 "네이버에 쓸 글을 그 저장소의 posts 폴더에서 가져옵니다.\n"
                  "깃허브 탭에서 글을 올리는 저장소와 달라도 됩니다.\n"
                  "토큰은 깃허브 탭의 업로드 토큰을 같이 씁니다.",
             foreground="#666",
             justify="left",
         ).pack(anchor="w", pady=(0, 6))
-        source_owner, source_repo = naver_runner.load_source_repo()
-        if not source_owner and not source_repo:
+        source_repos = {slot: naver_runner.load_source_repo(slot) for slot in naver_runner.ACCOUNT_SLOTS}
+        source_owner = next((owner for owner, _repo in source_repos.values() if owner), "")
+        if not source_owner:
             # 아직 저장한 적이 없으면 깃허브 탭의 본인 업로드 저장소를 미리 넣어 둔다 (💾 설정 저장을 눌러야 적용)
             upload_cfg = config_manager.get_github_upload_config()
             source_owner = upload_cfg.get("owner", "")
-            source_repo = (upload_cfg.get("repos") or [""])[0]
+            source_repos[1] = (source_owner, (upload_cfg.get("repos") or [""])[0])
         owner_row = ttk.Frame(source_box)
         owner_row.pack(fill="x", pady=2)
         ttk.Label(owner_row, text="깃허브 아이디", width=12).pack(side="left")
         self.naver_source_owner_var = tk.StringVar(value=source_owner)
         ttk.Entry(owner_row, textvariable=self.naver_source_owner_var).pack(side="left", fill="x", expand=True)
-        repo_row = ttk.Frame(source_box)
-        repo_row.pack(fill="x", pady=2)
-        ttk.Label(repo_row, text="저장소 이름", width=12).pack(side="left")
-        self.naver_source_repo_var = tk.StringVar(value=source_repo)
-        ttk.Entry(repo_row, textvariable=self.naver_source_repo_var).pack(side="left", fill="x", expand=True)
-        self.naver_source_label = ttk.Label(source_box, text="", foreground="#666", justify="left")
-        self.naver_source_label.pack(anchor="w", pady=(4, 0))
-        self._refresh_naver_source_label()
 
-
-        # ② 네이버 계정 (3개) — 계정마다 아이디·비밀번호·블로그 아이디를 한 그룹으로 묶고,
-        # 그룹 제목 자리의 체크박스로 글을 쓸 계정을 고른다. 체크·블로그 아이디는 💾 설정 저장을 눌러야 적용된다.
+        # ② 네이버 계정 (3개) — 계정마다 아이디·비밀번호·블로그 아이디·저장소를 한 그룹으로 묶고,
+        # 그룹 제목 자리의 체크박스로 글을 쓸 계정을 고른다. 체크·블로그 아이디·저장소·주제는 💾 설정 저장을 눌러야 적용된다.
         # 계정마다 크롬 프로필이 따로라서(2번은 chrome-profile-2 등) 계정을 바꿀 때 다시 로그인하지 않는다.
         login_box = ttk.LabelFrame(box, text="② 네이버 계정 (체크한 계정에만 글쓰기)", padding=10)
         login_box.pack(fill="x", pady=6)
         ttk.Label(
             login_box,
-            text="체크한 계정의 블로그에 서로 다른 글을 하나씩 씁니다.\n"
+            text="체크한 계정마다 자기 저장소의 글을 하나씩 씁니다.\n"
+                 "같은 저장소를 넣은 계정끼리는 서로 다른 글을 씁니다.\n"
                  "계정마다 처음 한 번, 또는 로그인이 풀렸을 때만 [로그인]하면 됩니다.\n"
                  "비밀번호를 비워두면 열리는 크롬에서 직접 로그인합니다.\n"
                  "블로그 아이디는 blog.naver.com/ 뒤의 아이디입니다.\n"
-                 "체크와 블로그 아이디는 [설정 저장]을 눌러야 적용됩니다.",
+                 "아이디 오른쪽 주제는 구분용 표시이며 글쓰기에 영향이 없습니다.\n"
+                 "체크, 블로그 아이디, 저장소, 주제는 [설정 저장]을 눌러야 적용됩니다.",
             foreground="#666",
             justify="left",
         ).pack(anchor="w", pady=(0, 6))
@@ -1256,6 +1278,13 @@ class MainApp(tk.Tk):
             id_row = ttk.Frame(group)
             id_row.pack(fill="x", pady=2)
             ttk.Label(id_row, text="아이디", width=12).pack(side="left")
+            # 주제 — 어떤 글을 쓰는 계정인지 구분하는 표시. config.json의 topic (2번·3번은 topic_2 등)
+            saved_topic = naver_runner.load_repo_topic(slot)
+            topic_var = tk.StringVar(value=next(
+                (label for label, name in NAVER_TOPIC_LABELS.items() if name == saved_topic), NAVER_NO_TOPIC))
+            ttk.Combobox(id_row, textvariable=topic_var, values=[NAVER_NO_TOPIC, *NAVER_TOPIC_LABELS],
+                         state="readonly", width=27,
+                         height=len(NAVER_TOPIC_LABELS) + 1).pack(side="right", padx=(6, 0))
             id_var = tk.StringVar(value=saved_id)
             id_entry = ttk.Entry(id_row, textvariable=id_var)
             id_entry.pack(side="left", fill="x", expand=True)
@@ -1275,6 +1304,13 @@ class MainApp(tk.Tk):
             blog_var = tk.StringVar(value=naver_runner.load_blog_id(slot))
             ttk.Entry(blog_row, textvariable=blog_var).pack(side="left", fill="x", expand=True)
 
+            # 글을 가져올 저장소 — 같은 config.json의 repo (2번·3번은 repo_2 등)
+            repo_row = ttk.Frame(group)
+            repo_row.pack(fill="x", pady=2)
+            ttk.Label(repo_row, text="저장소 이름", width=12).pack(side="left")
+            repo_var = tk.StringVar(value=source_repos[slot][1])
+            ttk.Entry(repo_row, textvariable=repo_var).pack(side="left", fill="x", expand=True)
+
             bottom_row = ttk.Frame(group)
             bottom_row.pack(fill="x", pady=(4, 0))
             login_button = ttk.Button(
@@ -1285,6 +1321,7 @@ class MainApp(tk.Tk):
 
             self.naver_accounts[slot] = {
                 "enabled_var": enabled_var, "id_var": id_var, "pw_var": pw_var, "blog_var": blog_var,
+                "repo_var": repo_var, "topic_var": topic_var,
                 "id_entry": id_entry, "pw_entry": pw_entry, "login_button": login_button,
                 "saved_label": saved_label,
             }
@@ -1313,7 +1350,7 @@ class MainApp(tk.Tk):
         mode_box.pack(fill="x", pady=6)
         ttk.Label(
             mode_box,
-            text="어느 방법이든 ①의 저장소에서 오늘 글 중 네이버에 안 쓴 글을 가장 최근 것부터 아래 '한번 실행시 글쓰는 수'(1개 고정)만큼 씁니다. 더 오래된 안 쓴 글은 쓰지 않고, 한 번 쓴 글은 다시 쓰지 않습니다.",
+            text="어느 방법이든 계정마다 정한 저장소에서 오늘 글 중 네이버에 안 쓴 글을 가장 최근 것부터 아래 '한번 실행시 글쓰는 수'(1개 고정)만큼 씁니다. 더 오래된 안 쓴 글은 쓰지 않고, 한 번 쓴 글은 다시 쓰지 않습니다.",
             foreground="#666",
             justify="left",
             wraplength=NAVER_DESC_WRAP + 22,
@@ -1679,38 +1716,34 @@ class MainApp(tk.Tk):
                           else "이후 자동 실행을 하지 않습니다."))
         self._refresh_naver_status()
 
-    def _refresh_naver_source_label(self):
-        owner, repo = naver_runner.load_source_repo()
-        self.naver_source_label.config(text=f"지금 가져오는 저장소: {owner}/{repo}" if owner and repo
-                                       else "지금 가져오는 저장소: (없음)")
-
     def _on_naver_save_clicked(self):
         """네이버작업 탭의 설정을 한 번에 저장하고 적용한다. 이 버튼을 누르기 전에는 화면에서 바꿔도 적용되지 않는다.
-        - 글 가져올 저장소, 발행 옵션, 블로그 아이디 → naver-draft-automation/config.json
+        - 발행 옵션, 계정별 저장소·주제 → naver-draft-automation/config.json (repo / repo_2, topic / topic_2 등)
         - 글 쓰는 방법, 확인 간격, 한번 실행시 글쓰는 수, 탭 바탕색 → config.json(news-bot)
         - 계정 1·2·3번 체크 → config.json(news-bot)의 naver_accounts_enabled,
           블로그 아이디 → naver-draft-automation/config.json의 blogId / blogId_2 / blogId_3
         - 아이디/비밀번호 → naver-draft-automation/credentials.json (2번·3번은 credentials_2.json 등.
           비밀번호를 넣었고 '저장'이 켜져 있을 때만, naver_draft.py --login과 같은 방식으로 암호화)"""
         owner = self.naver_source_owner_var.get().strip()
-        repo = self.naver_source_repo_var.get().strip()
         if not naver_runner.is_valid_owner(owner):
             messagebox.showwarning("확인", "깃허브 아이디를 올바르게 입력해주세요.\n(영문, 숫자, - 만 쓸 수 있습니다)")
             return
-        if not naver_runner.is_valid_repo(repo):
-            messagebox.showwarning("확인", "저장소 이름을 올바르게 입력해주세요.\n(영문, 숫자, - _ . 만 쓸 수 있습니다)")
-            return
 
-        # 계정 1·2·3번: 체크, 블로그 아이디, 아이디·비밀번호
+        # 계정 1·2·3번: 체크, 블로그 아이디, 저장소, 주제, 아이디·비밀번호
         save_cred = bool(self.naver_save_cred_var.get())
         enabled_flags = []
-        blog_updates = {}
+        account_updates = {}
         for slot, acc in self.naver_accounts.items():
             enabled = bool(acc["enabled_var"].get())
             blog_id = acc["blog_var"].get().strip()
             if (enabled or blog_id) and not naver_runner.is_valid_blog_id(blog_id):
                 messagebox.showwarning("확인", f"{slot}번 계정의 블로그 아이디를 올바르게 입력해주세요.\n"
                                                "(blog.naver.com/ 뒤의 영문, 숫자, - _ 만 씁니다)")
+                return
+            repo = acc["repo_var"].get().strip()
+            if (enabled or repo) and not naver_runner.is_valid_repo(repo):
+                messagebox.showwarning("확인", f"{slot}번 계정의 저장소 이름을 올바르게 입력해주세요.\n"
+                                               "(깃허브 아이디는 빼고, 영문, 숫자, - _ . 만 씁니다)")
                 return
             if acc["pw_var"].get() and not acc["id_var"].get().strip():
                 messagebox.showwarning("확인", f"{slot}번 계정의 네이버 아이디를 입력해주세요.")
@@ -1719,7 +1752,11 @@ class MainApp(tk.Tk):
             enabled_flags.append(enabled)
             if blog_id or slot != 1:
                 # 1번 블로그 아이디는 비워도 지우지 않는다 (naver_draft.py의 기본값 블로그로 바뀌지 않게)
-                blog_updates[naver_runner.blog_id_key(slot)] = blog_id
+                account_updates[naver_runner.blog_id_key(slot)] = blog_id
+            acc["repo_var"].set(repo)
+            topic = NAVER_TOPIC_LABELS.get(acc["topic_var"].get(), "")
+            account_updates[naver_runner.repo_key(slot)] = f"{owner}/{repo}" if repo else ""
+            account_updates[naver_runner.topic_key(slot)] = topic
         if not any(enabled_flags):
             messagebox.showwarning("확인", "글을 쓸 계정을 하나 이상 체크해주세요.")
             return
@@ -1736,13 +1773,14 @@ class MainApp(tk.Tk):
         failed = []
         done = []
         delay = self._current_naver_publish_delay()
-        if naver_runner.save_naver_config({"repo": f"{owner}/{repo}", "publishDelayMinutes": int(delay),
-                                           **blog_updates}):
-            done.append(f"글 가져올 저장소: {owner}/{repo}")
+        if naver_runner.save_naver_config({"publishDelayMinutes": int(delay), **account_updates}):
             for slot, acc in self.naver_accounts.items():
                 blog_id = acc["blog_var"].get()
                 mark = "글쓰기" if enabled_flags[slot - 1] else "쓰지 않음"
-                done.append(f"{slot}번 계정: {mark}, 블로그 아이디 {blog_id or '(없음)'}")
+                repo = account_updates[naver_runner.repo_key(slot)]
+                topic = account_updates[naver_runner.topic_key(slot)]
+                done.append(f"{slot}번 계정: {mark}, 블로그 아이디 {blog_id or '(없음)'}, "
+                            f"저장소 {repo or '(없음)'}" + (f" ({topic})" if topic else ""))
             names = {-1: "임시저장", 0: "즉시발행"}
             done.append(f"발행 옵션: {names.get(delay, f'예약저장 {delay}분')}")
         else:
@@ -1789,9 +1827,8 @@ class MainApp(tk.Tk):
         if not typed_password:
             done.append("네이버 아이디, 비밀번호: 비밀번호를 넣지 않아 그대로 둠")
 
-        self._refresh_naver_source_label()
         self._refresh_naver_saved_label()
-        if naver_runner.source_repo_name() != getattr(self, "external_repo", ""):
+        if naver_runner.source_repo_names() != self.external_repos:
             self._refresh_external_list()  # 저장소가 바뀌었으면 '외부에서 수정한 리스트'도 새로 받아온다
         for line in done:
             self._append_naver_log(f"[네이버작업] 설정 저장 — {line}")
@@ -1831,6 +1868,8 @@ class MainApp(tk.Tk):
             lines.append(f"지금 네이버 로그인 중 ({runner.started_at} 시작)")
         elif job == naver_runner.JOB_DRAFT:
             lines.append(f"지금 네이버에 글 쓰는 중 ({runner.started_at} 시작)")
+        elif job == naver_runner.JOB_CLEAN:
+            lines.append(f"지금 경험 문장 정리 중 ({runner.started_at} 시작)")
         if job and runner.has_pending():
             lines.append("끝나면 한 번 더 실행합니다")
         lines.extend(self._naver_next_actions())
@@ -1910,6 +1949,7 @@ class MainApp(tk.Tk):
             self._naver_wait_run_end = False
             self._schedule_naver_check()
         self._refresh_naver_status()
+        self._refresh_blog_edit_status()
         self.after(500, self._poll_naver_status)
 
     def _apply_naver_publish_to_ui(self, delay: int):
@@ -2011,13 +2051,11 @@ class MainApp(tk.Tk):
 
     @staticmethod
     def _repos_to_watch() -> tuple[list, str]:
-        """용량을 볼 저장소 ["아이디/저장소", ...]와 토큰. 깃허브 탭 업로드 저장소들과 네이버작업 탭 ①의 저장소."""
+        """용량을 볼 저장소 ["아이디/저장소", ...]와 토큰. 깃허브 탭 업로드 저장소들과 네이버작업 탭 계정들의 저장소."""
         upload_cfg = config_manager.get_github_upload_config()
         owner = str(upload_cfg.get("owner", "")).strip()
         repos = [f"{owner}/{r.strip()}" for r in upload_cfg.get("repos", []) if owner and str(r).strip()]
-        src_owner, src_repo = naver_runner.load_source_repo()
-        if src_owner and src_repo:
-            repos.append(f"{src_owner}/{src_repo}")
+        repos += naver_runner.source_repo_names()
         unique = []
         for name in repos:
             if name.lower() not in [u.lower() for u in unique]:
@@ -2271,6 +2309,209 @@ class MainApp(tk.Tk):
     def _on_admin_clicked(self):
         """관리자모드 버튼 클릭 시 팝업창을 띄우고 DB 인증을 거쳐 관리자 웹페이지를 엽니다."""
         AdminLoginDialog(self, self._get_db)
+
+    # ---------------------------------------------------------- 블로그글 수정 탭
+    def _build_blog_edit_panel(self, parent):
+        """이미 발행된 네이버 글을 고치는 메뉴들. 메뉴마다 앞의 체크박스로 적용할지 정한다."""
+        _, scroll_frame = self._build_scrollable_panel(parent)
+        box = ttk.Frame(scroll_frame, padding=12)
+        box.pack(fill="both", expand=True)
+        ttk.Label(
+            box,
+            text="이미 발행된 네이버 글을 고칩니다. 체크한 메뉴만 적용합니다. "
+                 "네이버작업 탭 ②에서 체크해 저장한 계정의 블로그가 대상입니다.",
+            foreground="#666",
+            justify="left",
+            wraplength=NAVER_DESC_WRAP + 22,
+        ).pack(anchor="w", pady=(0, 10))
+
+        # 메뉴: 경험 문장 정리 (naver_draft.py --clean-experience)
+        cfg = config_manager.load_config()
+        self.blog_edit_exp_var = tk.BooleanVar(value=bool(cfg.get("blog_edit_experience_enabled")))
+        check = ttk.Checkbutton(box, text="경험 문장 정리", variable=self.blog_edit_exp_var)
+        exp_box = ttk.LabelFrame(box, labelwidget=check, padding=10)
+        exp_box.pack(fill="x", pady=6)
+        ttk.Label(
+            exp_box,
+            text="체크한 기간·목록 파일의 글에서, 지어낸 경험 문장만 지우고 저장합니다. 둘 다 체크하면 합쳐서 고칩니다.",
+            foreground="#666",
+            justify="left",
+            wraplength=NAVER_DESC_WRAP + 22,
+        ).pack(anchor="w", pady=(0, 6))
+        # 고칠 글: 기간(그 기간에 발행된 글 전부)과 목록 파일. 둘 다 체크하면 합친다
+        today = datetime.now()
+        month_end = (today.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        self.blog_edit_use_period_var = tk.BooleanVar(value=bool(cfg.get("blog_edit_experience_use_period")))
+        self.blog_edit_use_list_var = tk.BooleanVar(value=bool(cfg.get("blog_edit_experience_use_list")))
+        self.blog_edit_from_var = tk.StringVar(
+            value=cfg.get("blog_edit_experience_from") or today.strftime("%Y-%m-01"))
+        self.blog_edit_to_var = tk.StringVar(
+            value=cfg.get("blog_edit_experience_to") or month_end.strftime("%Y-%m-%d"))
+        period_row = ttk.Frame(exp_box)
+        period_row.pack(fill="x", pady=2)
+        ttk.Checkbutton(period_row, text="기간", width=9,
+                        variable=self.blog_edit_use_period_var).pack(side="left")
+        ttk.Entry(period_row, textvariable=self.blog_edit_from_var, width=11).pack(side="left")
+        ttk.Label(period_row, text="~").pack(side="left", padx=4)
+        ttk.Entry(period_row, textvariable=self.blog_edit_to_var, width=11).pack(side="left")
+        ttk.Label(period_row, text="예: 2026-12-01", foreground="#666").pack(side="left", padx=(6, 0))
+        file_row = ttk.Frame(exp_box)
+        file_row.pack(fill="x", pady=2)
+        ttk.Checkbutton(file_row, text="목록 파일", width=9,
+                        variable=self.blog_edit_use_list_var).pack(side="left")
+        saved_list = str(cfg.get("blog_edit_experience_list") or "")
+        if not saved_list and os.path.isfile(naver_runner.CLEAN_LIST_PATH):
+            saved_list = naver_runner.CLEAN_LIST_PATH
+        self.blog_edit_list_var = tk.StringVar(value=saved_list)
+        ttk.Entry(file_row, textvariable=self.blog_edit_list_var, state="readonly").pack(
+            side="left", fill="x", expand=True)
+        ttk.Button(file_row, text="찾기...", width=7, command=self._on_blog_edit_pick_list).pack(
+            side="left", padx=(6, 0))
+        ttk.Separator(exp_box).pack(fill="x", pady=6)
+        action = cfg.get("blog_edit_experience_action")
+        self.blog_edit_action_var = tk.StringVar(
+            value=action if action in naver_runner.CLEAN_NAMES else naver_runner.CLEAN_CHECK)
+        for value, desc in (
+            (naver_runner.CLEAN_CHECK, "지울 문장을 로그로 보여 주기만 함"),
+            (naver_runner.CLEAN_ONE, "1편을 고쳐 저장하고 멈춤"),
+            (naver_runner.CLEAN_ALL, "해당하는 글을 모두 고쳐 저장"),
+        ):
+            ttk.Radiobutton(exp_box, text=f"{naver_runner.CLEAN_NAMES[value]} — {desc}", value=value,
+                            variable=self.blog_edit_action_var).pack(anchor="w", pady=1)
+
+        ttk.Button(box, text="💾 설정 저장", command=self._on_blog_edit_save_clicked).pack(
+            fill="x", pady=(12, 0))
+        run_row = ttk.Frame(box)
+        run_row.pack(fill="x", pady=(8, 0))
+        self.blog_edit_run_button = ttk.Button(
+            run_row, text="▶ 실행", command=self._on_blog_edit_run_clicked)
+        self.blog_edit_run_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.blog_edit_stop_button = ttk.Button(
+            run_row, text="■ 정지", command=self._on_blog_edit_stop_clicked)
+        self.blog_edit_stop_button.pack(side="left", fill="x", expand=True, padx=(4, 0))
+        self.blog_edit_state_label = ttk.Label(box, text="", justify="left")
+        self.blog_edit_state_label.pack(anchor="w", pady=(6, 0))
+        ttk.Label(
+            box,
+            text="바꾼 내용은 [설정 저장]을 눌러야 적용됩니다. [실행]은 저장된 설정으로 한 번 실행합니다.",
+            foreground="#666",
+            justify="left",
+            wraplength=NAVER_DESC_WRAP + 22,
+        ).pack(anchor="w", pady=(4, 0))
+        self._refresh_blog_edit_status()
+
+    def _on_blog_edit_pick_list(self):
+        path = filedialog.askopenfilename(
+            parent=self, title="경험 문장 정리 목록 파일", filetypes=[("목록 파일 (JSON)", "*.json")])
+        if path:
+            self.blog_edit_list_var.set(path)
+            self.blog_edit_use_list_var.set(True)
+
+    def _blog_edit_screen_values(self) -> dict:
+        """블로그글 수정 탭 화면의 값 (config.json에 저장하는 모양)."""
+        return {
+            "blog_edit_experience_enabled": bool(self.blog_edit_exp_var.get()),
+            "blog_edit_experience_use_period": bool(self.blog_edit_use_period_var.get()),
+            "blog_edit_experience_use_list": bool(self.blog_edit_use_list_var.get()),
+            "blog_edit_experience_from": self.blog_edit_from_var.get().strip(),
+            "blog_edit_experience_to": self.blog_edit_to_var.get().strip(),
+            "blog_edit_experience_list": self.blog_edit_list_var.get(),
+            "blog_edit_experience_action": self.blog_edit_action_var.get(),
+        }
+
+    @staticmethod
+    def _blog_edit_target_error(values: dict) -> str:
+        """고칠 글(기간·목록 파일) 설정이 잘못됐으면 안내 글, 맞으면 ""."""
+        use_period = values["blog_edit_experience_use_period"]
+        use_list = values["blog_edit_experience_use_list"]
+        if not use_period and not use_list:
+            return "기간과 목록 파일 중 하나 이상을 체크해 주세요."
+        if use_list and not os.path.isfile(values["blog_edit_experience_list"]):
+            return "[찾기...]를 눌러 정리할 글 목록 파일(JSON)을 골라 주세요."
+        if not use_period:
+            return ""
+        try:
+            start, end = (datetime.strptime(values[f"blog_edit_experience_{key}"], "%Y-%m-%d")
+                          for key in ("from", "to"))
+        except ValueError:
+            return "기간을 2026-12-01 처럼 입력해 주세요."
+        return "시작 날짜가 끝 날짜보다 늦습니다." if start > end else ""
+
+    def _on_blog_edit_save_clicked(self):
+        """블로그글 수정 탭의 설정을 config.json에 저장한다."""
+        values = self._blog_edit_screen_values()
+        enabled = values["blog_edit_experience_enabled"]
+        error = self._blog_edit_target_error(values)
+        if enabled and error:
+            messagebox.showwarning("확인", error)
+            return
+        cfg = config_manager.load_config()
+        cfg.update(values)
+        config_manager.save_config(cfg)
+        self.config_data = config_manager.load_config()
+        if not enabled:
+            text = "경험 문장 정리: 적용 안 함"
+        else:
+            where = " + ".join(
+                ([f"{values['blog_edit_experience_from']} ~ {values['blog_edit_experience_to']}"]
+                 if values["blog_edit_experience_use_period"] else [])
+                + (["목록 파일"] if values["blog_edit_experience_use_list"] else []))
+            text = (f"경험 문장 정리: {where}, "
+                    f"{naver_runner.CLEAN_NAMES[values['blog_edit_experience_action']]}")
+        self._append_naver_log(f"[블로그글 수정] 설정 저장 — {text}")
+        messagebox.showinfo("저장 완료", f"블로그글 수정 설정이 저장되었습니다.\n\n{text}")
+
+    def _on_blog_edit_run_clicked(self):
+        """▶ 실행: 저장된 설정으로 체크한 메뉴를 한 번 실행한다 (화면에서 바꾸고 저장 안 한 값은 쓰지 않는다)."""
+        cfg = config_manager.load_config()
+        values = self._blog_edit_screen_values()
+        if not cfg.get("blog_edit_experience_enabled") and not values["blog_edit_experience_enabled"]:
+            messagebox.showwarning("확인", "적용할 메뉴를 체크하고 [설정 저장]을 눌러 주세요.")
+            return
+        if any(cfg.get(key) != value for key, value in values.items()):
+            messagebox.showwarning("확인", "바꾼 설정이 아직 저장되지 않았습니다.\n[설정 저장]을 누른 뒤 실행해 주세요.")
+            return
+        error = self._blog_edit_target_error(values)
+        if error:
+            messagebox.showwarning("확인", error)
+            return
+        action = values["blog_edit_experience_action"]
+        if action == naver_runner.CLEAN_ALL and naver_runner.cleaned_count() == 0:
+            messagebox.showwarning(
+                "확인", "먼저 '1편만 수정'으로 저장하고 실행해서, 블로그에서 결과를 확인해 주세요.")
+            return
+        if action != naver_runner.CLEAN_CHECK:
+            count = "1편" if action == naver_runner.CLEAN_ONE else "전부(해당하는 글 모두)"
+            if not messagebox.askyesno(
+                "발행된 글 수정",
+                f"블로그에 발행된 글 {count}에서 경험 문장을 지우고 바로 저장합니다.\n"
+                "지울 문장은 '확인만'으로 실행하면 로그에서 볼 수 있습니다. 진행할까요?",
+            ):
+                return
+        if not self.naver_runner.request_clean(naver_runner.clean_target_args(
+                (values["blog_edit_experience_from"], values["blog_edit_experience_to"])
+                if values["blog_edit_experience_use_period"] else None,
+                values["blog_edit_experience_list"] if values["blog_edit_experience_use_list"] else ""), action):
+            messagebox.showwarning("확인", "다른 네이버작업이 실행 중입니다. 끝난 뒤 다시 눌러 주세요.")
+        self._refresh_blog_edit_status()
+
+    def _on_blog_edit_stop_clicked(self):
+        self.naver_runner.stop(job=naver_runner.JOB_CLEAN)
+        self._refresh_blog_edit_status()
+
+    def _refresh_blog_edit_status(self):
+        runner = self.naver_runner
+        job = runner.current_job()
+        if job == naver_runner.JOB_CLEAN:
+            text, color = f"상태: 실행 중 ({runner.started_at} 시작)", "#c00"
+        elif job:
+            text, color = "상태: 네이버작업 탭의 작업이 끝나면 실행할 수 있습니다", "#666"
+        else:
+            text, color = f"마지막 실행: {self._naver_result_text(runner.last_clean_result)}", "#666"
+        self.blog_edit_state_label.config(text=text, foreground=color)
+        self.blog_edit_run_button.state(["disabled"] if job else ["!disabled"])
+        self.blog_edit_stop_button.state(
+            ["!disabled"] if job == naver_runner.JOB_CLEAN else ["disabled"])
 
     # ---------------------------------------------------------- 로그 처리
     def _log_from_thread(self, message: str):

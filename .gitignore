@@ -25,6 +25,10 @@ chromium-profile-*/
 account_turn.json
 state.json
 tmp_images/
+# 경험 문장 정리: 목록 파일과 정리 기록
+*cleanup_list*.json
+*cleanup-list*.json
+cleanup_state.json
 
 # --- 실행 결과물 ---
 data/

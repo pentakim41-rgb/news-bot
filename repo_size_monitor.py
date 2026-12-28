@@ -56,5 +56,5 @@ def alert_message(full_name: str, size_mb: float, threshold: int) -> str:
         f"지금 용량: 약 {size_mb:.0f}MB (깃허브 권장: 1GB 이하)\n\n"
         "바꿀 때는 아래 두 곳을 모두 새 저장소로 바꾸고 각각 저장하세요.\n"
         "  1. 깃허브 탭의 업로드 저장소\n"
-        "  2. 네이버작업 탭 ①의 저장소 이름"
+        "  2. 네이버작업 탭 ② 계정의 저장소 이름"
     )

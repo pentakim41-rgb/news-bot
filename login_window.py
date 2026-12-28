@@ -198,7 +198,7 @@ class InitialSetupDialog(tk.Toplevel):
 class LoginWindow(tk.Tk):
     def __init__(self, on_login_success_callback):
         super().__init__()
-        self.title("로그인")
+        self.title(f"{updater.APP_NAME} - 로그인")
         self.geometry("380x430")
         self.resizable(False, False)
         self.on_login_success = on_login_success_callback
@@ -211,7 +211,7 @@ class LoginWindow(tk.Tk):
         main_frame = ttk.Frame(self, padding=20)
         main_frame.pack(fill="both", expand=True)
 
-        ttk.Label(main_frame, text="🔑 AI 블로그 자동 생성기", font=("맑은 고딕", 14, "bold")).pack(pady=(0, 6))
+        ttk.Label(main_frame, text=f"🔑 {updater.APP_NAME}", font=("맑은 고딕", 14, "bold")).pack(pady=(0, 6))
 
         # 버전 정보 (제목 바로 아래): 현재 버전 / 최신 버전 + 다운로드 버튼
         ver_frame = ttk.Frame(main_frame)

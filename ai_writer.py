@@ -42,8 +42,8 @@ MODEL_MAPPING = {
 
 STYLE_GUIDE = {
     "블로그": (
-        "친근한 1인칭 구어체, 짧은 문단(2~3문장), 독자와 대화하듯 공감·경험담을 섞은 블로그 말투. "
-        "'솔직히', '직접 살펴보니', '이런 분들 많으시죠?' 같은 표현으로 홈판 체류를 유도"
+        "친근한 1인칭 구어체, 짧은 문단(2~3문장), 독자와 대화하듯 공감과 의견을 섞은 블로그 말투. "
+        "'숫자를 보면', '눈에 띄는 건', '이런 분들 많으시죠?' 같은 표현으로 홈판 체류를 유도"
     ),
     "정보성": (
         "객관적 사실 전달 중심, 항목별 정리, 초보자도 이해하기 쉬운 정보성 말투. "
@@ -84,7 +84,7 @@ HOMEPAN_EXPOSURE_GUIDE = """
 - 콘텐츠 유형 (뉴스 주제에 맞게 1~2개 혼합):
   · 트렌드 분석형: 이슈에 대한 독자적 견해, 데이터·수치 인용
   · 실용 정보형: "지금 당장 확인할 것", "이렇게 대비하세요" actionable 조언
-  · 경험·공감형: "많은 직장인·투자자가 느끼는" 공감 + 구체 시나리오
+  · 공감형: 기사 내용이 독자의 생활에 어떤 영향을 주는지 짚기 (글쓴이의 경험담은 쓰지 않음)
 - 마지막 ## 소제목: "## 정리" 또는 "## 핵심만 요약" — 3~5줄 bullet로 핵심 정리 (AI 브리핑 인용 유리).
 - FAQ 1~2개를 본문에 자연스럽게 포함 (예: "## ○○, 정말 ○○일까?" 형태).
 
@@ -232,29 +232,46 @@ EXPOSURE_STRATEGY_BODY_RULE = {
     "GEO": "위 [첫 문단]·[본문 구조]·[FAQ Q/A 형식] 가이드를 반드시 준수. 소제목(##) 4~6개 포함.",
 }
 
-# 모든 노출전략 공통: 본문 끝의 요약 소제목 바로 위에 넣는 1인칭 경험·생각 문단
-# (네이버는 글쓴이의 경험이 담긴 글을 더 노출한다). AI는 문단을 따로 돌려주고,
-# 프로그램(_insert_experience)이 요약 소제목 바로 위에 넣는다.
-EXPERIENCE_MIN_LINES = 7
-EXPERIENCE_MAX_LINES = 13
-EXPERIENCE_DEFAULT_HEADING = "직접 겪어보며 느낀 점"
+# 글 전체에 적용: 글쓴이의 경험담을 지어내지 않는다 (AI에게는 겪은 일이 없으므로 모두 거짓이 된다)
+NO_FAKE_EXPERIENCE_RULE = """
+[지어낸 경험담 금지 — 제목·본문·의견 문단 모두에 적용, 다른 지침보다 우선]
+글쓴이의 실제 경험은 주어지지 않았습니다. 따라서 글쓴이가 겪은 일은 하나도 쓰지 않습니다.
+- 금지: 글쓴이의 생활·과거·기억·가족·지인·동료·직장·소비·투자를 끌어오는 문장, 앞으로 하겠다는 개인 다짐.
+  ❌ "저도 예전에 비슷한 일을 겪었어요" ❌ "제 지인도 대출 때문에 고민하더라고요"
+  ❌ "퇴근길에 이 소식을 보고 놀랐어요" ❌ "직접 써 보니 다르더라고요" ❌ "저도 오늘부터 가계부를 써 보려고요"
+- 허용: 원본 뉴스의 수치·사실에 근거한 의견과, 그 내용을 읽고 느낀 점.
+  ✅ "연체율 1.16%라는 수치를 보면 부담이 꽤 커 보입니다" ✅ "80%나 늘었다는 대목은 안타깝습니다"
+- 의견인 척 경험을 섞지 않습니다. "~했던 기억이 나서 더 와닿습니다"도 경험담입니다.
+- 원본 뉴스에 나온 인물의 경험은 누구의 말인지 밝히고 전합니다. 글쓴이의 일처럼 쓰지 않습니다.
+"""
 
-EXPERIENCE_GUIDE = f"""
-[경험·생각 문단 — experience_heading, experience_lines (모든 노출전략 공통, 필수)]
-네이버는 글쓴이의 실제 경험과 생각이 담긴 글을 더 많이 노출합니다.
-이 블로그를 운영하는 '나'가 위 본문을 읽고 느낀 점, 생각한 점, 비슷한 일을 겪었던 경험과
-비교한 소감을 1인칭으로 씁니다. 이 문단은 본문 끝의 요약 소제목 바로 위에 들어갑니다.
-- experience_lines: {EXPERIENCE_MIN_LINES}~{EXPERIENCE_MAX_LINES}줄. 배열 원소 하나가 한 줄이며, 한 줄은 1~2문장(40~90자).
-- 본문 내용에 딱 맞게: 본문의 구체적인 사실(수치·정책·사건·인물) 2개 이상을 짚으면서 내 생활·경험과 비교합니다.
-- 흐름: 이 소식을 처음 봤을 때 든 생각 → 내가 겪었던 비슷한 일이나 주변(가족·지인·동료) 사례와 비교
-  → 그래서 느낀 점·달라진 생각 → 앞으로 나는 이렇게 해 보려 한다 / 독자에게 건네는 한마디.
-- 경험은 평범한 생활인 시점의 일상적인 일로 씁니다 (예: 장보기, 은행 상담, 적금 가입, 출퇴근, 가족과 나눈 대화).
-  기자·전문가·업계 관계자인 척하거나, 특정 기관·회사의 내부 경험을 지어내지 않습니다.
-- 본문의 사실과 어긋나는 새로운 수치·사실을 만들지 않습니다. 내 경험 속 금액·기간은 "제 경우엔 대략" 정도로만 씁니다.
-- 말투: "~했어요", "~더라고요", "~싶어요" 같은 자연스러운 블로그 구어체. 문체 설정이 정보성·전문성이거나
-  노출전략이 GEO여도 이 문단만은 1인칭 구어체로 씁니다.
+# 모든 노출전략 공통: 본문 끝의 요약 소제목 바로 위에 넣는 의견 문단.
+# AI는 문단을 따로 돌려주고, 프로그램(_insert_opinion)이 요약 소제목 바로 위에 넣는다.
+OPINION_MIN_LINES = 4
+OPINION_MAX_LINES = 7
+OPINION_DEFAULT_HEADING = "이 소식을 어떻게 볼까"
+
+# 의견 문단에 섞여 온 경험담을 찾는 표현 (_drop_fake_experience가 그 줄을 뺀다)
+FAKE_EXPERIENCE_RE = re.compile(
+    r"(?<![가-힣])(?:저희|제|내|우리)\s?(?:집|가족|부모님|아이|남편|아내|친구|지인|동료|회사|직장|주변|통장|월급|경험|경우)"
+    r"|(?<![가-힣])주변\s?(?:지인|친구|동료|사람|분)"
+    r"|(?<![가-힣])(?:저도|저는|저 역시|제가|나도|나는|내가)\s[^.!?]*"
+    r"(?:적이 있|적 있|기억|예전|작년|지난|얼마 전|며칠 전|겪|[았었했]었|려고|보려|봐야겠|해야겠|다짐|퇴근|출근)"
+    r"|직접 (?:겪|써|해|가|먹|사용해)\s?(?:보|봤|봐)|겪어\s?(?:보|봤|봐)|퇴근길|출근길"
+)
+
+OPINION_GUIDE = f"""
+[의견 문단 — opinion_heading, opinion_lines (모든 노출전략 공통, 필수)]
+위 본문의 내용을 읽고 든 의견과 느낀 점을 씁니다. 이 문단은 본문 끝의 요약 소제목 바로 위에 들어갑니다.
+- opinion_lines: {OPINION_MIN_LINES}~{OPINION_MAX_LINES}줄. 배열 원소 하나가 한 줄이며, 한 줄은 1~2문장(40~90자).
+- 본문의 구체적인 사실(수치·정책·사건·인물)을 2개 이상 짚고, 의견마다 근거가 된 사실이 드러나게 씁니다.
+- 흐름: 가장 눈에 띄는 사실 → 그것이 뜻하는 바 → 아쉽거나 더 지켜볼 점 → 독자가 확인해 볼 점.
+- 위 [지어낸 경험담 금지]를 반드시 지킵니다. 쓸 의견이 모자라면 줄 수를 줄이고, 경험담으로 채우지 않습니다.
+- 본문에 없는 새로운 수치·사실을 만들지 않습니다. 기자·전문가·업계 관계자인 척하지 않습니다.
+- 말투: "~해 보여요", "~인 것 같아요", "~가 눈에 띄네요" 같은 자연스러운 블로그 구어체.
+  문체 설정이 정보성·전문성이거나 노출전략이 GEO여도 이 문단은 구어체로 씁니다.
 - "결론적으로", "이처럼", "~하는 것이 중요합니다" 같은 AI 티 나는 상투어를 반복하지 않습니다.
-- experience_heading: 이 문단의 소제목 (## 없이 8~20자). 예: "직접 겪어보니 이렇더라고요", "솔직히 제 생각은요"
+- opinion_heading: 이 문단의 소제목 (## 없이 8~20자). 예: "숫자로 보면 더 무거운 이유", "눈여겨볼 대목은 따로 있다"
 - body_markdown에는 이 문단을 넣지 않습니다. 대신 body_markdown의 마지막 소제목은 반드시 요약 소제목
   (홈판: "## 핵심만 요약", SEO: "## 핵심 정리", GEO: "## 핵심 요약")이어야 합니다.
 """
@@ -381,16 +398,16 @@ def _build_prompt(article: dict, blog_style: str, image_style: str,
 {IMAGE_PROMPT_GUIDE}
    - 선택된 이미지 스타일: {img_style_desc}
    - 각 프롬프트 마지막에 반드시 포함: "Absolutely no text, no letters, no numbers, no captions, no watermarks, no logos, no signs with writing anywhere in the image."
-6. 경험·생각 문단: 아래 가이드를 반드시 준수.
-{EXPERIENCE_GUIDE}
+6. 의견 문단: 아래 가이드를 반드시 준수.
+{NO_FAKE_EXPERIENCE_RULE}{OPINION_GUIDE}
 
 [출력 형식]
 다른 설명 없이 아래 JSON 형식으로만 응답하세요.
 {{
   "title": "새 제목",
   "body_markdown": "마크다운 형식의 본문 (마지막 소제목은 요약 소제목)",
-  "experience_heading": "경험·생각 문단 소제목",
-  "experience_lines": ["1인칭 경험·생각 1줄", "... 총 {EXPERIENCE_MIN_LINES}~{EXPERIENCE_MAX_LINES}줄"],
+  "opinion_heading": "의견 문단 소제목",
+  "opinion_lines": ["사실에 근거한 의견 1줄", "... 총 {OPINION_MIN_LINES}~{OPINION_MAX_LINES}줄"],
   "hashtags": ["#태그1", "#태그2", "... 총 30개"],
   "image_prompts": ["1번째 소제목에 맞는 영어 프롬프트", "2번째 소제목에 맞는 영어 프롬프트", "3번째 소제목에 맞는 영어 프롬프트"]
 }}
@@ -426,7 +443,7 @@ def _call_anthropic(prompt: str, api_key: str, model: str, log=print) -> dict:
     }
     payload = {
         "model": model,
-        "max_tokens": 6000,  # 경험·생각 문단(최대 13줄)이 늘어난 만큼 여유
+        "max_tokens": 6000,  # 의견 문단(최대 13줄)이 늘어난 만큼 여유
         "messages": [{"role": "user", "content": prompt}],
     }
     resp = requests.post(ANTHROPIC_API_URL, headers=headers, json=payload, timeout=60)
@@ -523,7 +540,7 @@ def generate_new_article(article: dict, api_key: str, model: str,
             if not result:
                 raise ValueError("AI 응답에서 유효한 JSON을 추출하지 못했습니다.")
 
-            # 해시태그 개수 보정 + 경험·생각 문단 넣기
+            # 해시태그 개수 보정 + 의견 문단 넣기
             return _finalize_result(result, log)
         except Exception as e:
             last_err = e
@@ -543,8 +560,8 @@ def _fix_hashtags(result: dict) -> dict:
     return result
 
 
-def _clean_experience_lines(raw) -> list:
-    """AI가 준 경험 문단을 한 줄씩 정리한다. 문자열로 왔으면 줄바꿈으로 나눈다."""
+def _clean_opinion_lines(raw) -> list:
+    """AI가 준 의견 문단을 한 줄씩 정리한다. 문자열로 왔으면 줄바꿈으로 나눈다."""
     if isinstance(raw, str):
         raw = raw.split("\n")
     if not isinstance(raw, list):
@@ -559,20 +576,29 @@ def _clean_experience_lines(raw) -> list:
     return lines
 
 
-def _insert_experience(result: dict, log=print) -> dict:
-    """경험·생각 문단을 본문 끝의 요약 소제목 바로 위에 넣는다.
+def _drop_fake_experience(lines: list, log=print) -> list:
+    """의견 문단에서 글쓴이의 경험담으로 보이는 줄을 뺀다 (지시문을 어기고 섞여 온 경우)."""
+    kept = [line for line in lines if not FAKE_EXPERIENCE_RE.search(line)]
+    if len(kept) < len(lines):
+        log(f"[AI작성] 의견 문단에서 경험담으로 보이는 {len(lines) - len(kept)}줄을 뺐습니다.")
+    return kept
+
+
+def _insert_opinion(result: dict, log=print) -> dict:
+    """의견 문단을 본문 끝의 요약 소제목 바로 위에 넣는다.
     요약 소제목을 못 찾으면 본문 맨 끝에 붙인다."""
-    lines = _clean_experience_lines(result.pop("experience_lines", None))
-    heading = str(result.pop("experience_heading", "") or "").strip().lstrip("#").strip()
+    lines = _drop_fake_experience(_clean_opinion_lines(result.pop("opinion_lines", None)), log)
+    heading = str(result.pop("opinion_heading", "") or "").strip().lstrip("#").strip()
     if not lines:
-        log("[AI작성] 경험·생각 문단을 받지 못해 넣지 않았습니다.")
+        log("[AI작성] 의견 문단을 받지 못해 넣지 않았습니다.")
         return result
-    if len(lines) > EXPERIENCE_MAX_LINES:
-        lines = lines[:EXPERIENCE_MAX_LINES]
-    elif len(lines) < EXPERIENCE_MIN_LINES:
-        log(f"[AI작성] 경험·생각 문단이 {len(lines)}줄로 짧습니다 "
-            f"(목표 {EXPERIENCE_MIN_LINES}~{EXPERIENCE_MAX_LINES}줄). 받은 만큼 넣습니다.")
-    heading = heading or EXPERIENCE_DEFAULT_HEADING
+    if len(lines) > OPINION_MAX_LINES:
+        lines = lines[:OPINION_MAX_LINES]
+    elif len(lines) < OPINION_MIN_LINES:
+        log(f"[AI작성] 의견 문단이 {len(lines)}줄로 짧습니다 "
+            f"(목표 {OPINION_MIN_LINES}~{OPINION_MAX_LINES}줄). 받은 만큼 넣습니다.")
+    if not heading or FAKE_EXPERIENCE_RE.search(heading):
+        heading = OPINION_DEFAULT_HEADING
     block = [f"## {heading}", ""]
     for line in lines:
         block += [line, ""]
@@ -589,7 +615,7 @@ def _insert_experience(result: dict, log=print) -> dict:
         where = "본문 맨 끝 (요약 소제목을 찾지 못함)"
         body_lines += [""] + block
     result["body_markdown"] = "\n".join(body_lines).rstrip() + "\n"
-    log(f"[AI작성] 경험·생각 문단 {len(lines)}줄을 {where}에 넣었습니다.")
+    log(f"[AI작성] 의견 문단 {len(lines)}줄을 {where}에 넣었습니다.")
     return result
 
 
@@ -615,7 +641,7 @@ def _finalize_result(result: dict, log=print) -> dict:
     """AI 응답을 저장·HTML 변환 전에 다듬는다."""
     _fix_hashtags(result)
     _fix_image_prompts(result, log)
-    _insert_experience(result, log)
+    _insert_opinion(result, log)
     return result
 
 

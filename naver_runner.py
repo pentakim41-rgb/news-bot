@@ -63,6 +63,29 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)  # 검은 콘솔 �
 
 JOB_DRAFT = "draft"
 JOB_LOGIN = "login"
+JOB_CLEAN = "clean"  # 발행된 글의 경험 문장 정리 (naver_draft.py --clean-experience)
+
+# 경험 문장 정리: 기본 목록 파일과 정리 기록 (experience_cleanup.py의 STATE_NAME)
+CLEAN_LIST_PATH = os.path.join(NAVER_DIR, "dec-cleanup-list.json")
+CLEAN_STATE_PATH = os.path.join(NAVER_DIR, "cleanup_state.json")
+CLEAN_CHECK, CLEAN_ONE, CLEAN_ALL = "check", "one", "all"
+CLEAN_NAMES = {CLEAN_CHECK: "확인만", CLEAN_ONE: "1편만 수정", CLEAN_ALL: "전체 수정"}
+
+
+def clean_target_args(period: tuple | None, list_path: str) -> list:
+    """경험 문장 정리의 대상 글을 고르는 인자. period는 (시작, 끝) 또는 None, list_path는 목록 파일 또는 "".
+    둘 다 주면 합친 글이 대상이다."""
+    args = ["--clean-from", period[0], "--clean-to", period[1]] if period else []
+    return args + (["--clean-experience", list_path] if list_path else [])
+
+
+def cleaned_count() -> int:
+    """경험 문장을 지우고 저장까지 확인한 글 수."""
+    try:
+        with open(CLEAN_STATE_PATH, encoding="utf-8") as f:
+            return sum(1 for r in json.load(f).values() if r.get("status") == "done")
+    except (OSError, ValueError, AttributeError):
+        return 0
 
 # 네이버작업 탭의 계정 번호. 1번은 예전 파일(credentials.json, chrome-profile 등)을 그대로 쓰고,
 # 2번·3번은 credentials_2.json, chrome-profile-2처럼 따로 쓴다 (naver_draft.py의 apply_account_slot).
@@ -79,6 +102,32 @@ def credentials_path(slot: int = 1) -> str:
 def blog_id_key(slot: int = 1) -> str:
     """naver-draft-automation/config.json에서 계정 번호의 블로그 아이디를 담는 키."""
     return "blogId" if slot == 1 else f"blogId_{slot}"
+
+
+def repo_key(slot: int = 1) -> str:
+    """naver-draft-automation/config.json에서 계정이 글을 가져올 저장소("아이디/저장소")를 담는 키."""
+    return "repo" if slot == 1 else f"repo_{slot}"
+
+
+def topic_key(slot: int = 1) -> str:
+    """naver-draft-automation/config.json에서 계정 저장소의 주제(구분용 메모)를 담는 키."""
+    return "topic" if slot == 1 else f"topic_{slot}"
+
+
+# 저장소 주제: 어떤 글을 모아 둔 저장소인지 구분하는 표시일 뿐, 글쓰기에는 쓰지 않는다.
+# {저장하는 이름: 화면에 같이 보여 줄 영어 이름}
+REPO_TOPICS = {
+    "여행": "Travel",
+    "요리·맛집": "Cooking & Food",
+    "패션·뷰티": "Fashion & Beauty",
+    "육아": "Parenting",
+    "반려동물": "Pets",
+    "재테크": "Personal Finance",
+    "건강": "Health",
+    "자동차": "Cars / Automobiles",
+    "부동산": "Real Estate",
+    "리빙": "Living",
+}
 
 
 def account_env(slot: int, blog_id: str) -> dict:
@@ -297,11 +346,31 @@ def is_valid_repo(repo: str) -> bool:
     return bool(_REPO_RE.match(repo or "")) and repo not in (".", "..")
 
 
-def source_repo_configured() -> bool:
-    """글 가져올 저장소를 사용자가 저장했는지 (naver-draft-automation/config.json에 repo가 있는지).
-    배포판에는 이 파일이 없다. 없을 때 기본값(관리자 저장소)을 쓰면 관리자 글이 보이거나 쓰이므로
-    저장하기 전에는 저장소가 없는 것으로 본다."""
-    return bool(str(read_naver_config_file().get("repo", "")).strip())
+def source_repo_name(slot: int = 1, cfg: dict | None = None) -> str:
+    """그 계정이 글을 가져올 저장소 "아이디/저장소". 정하지 않았으면 "".
+    배포판에는 config.json이 없다. 없을 때 기본값(관리자 저장소)을 쓰면 관리자 글이 보이거나 쓰이므로
+    저장하기 전에는 저장소가 없는 것으로 본다.
+    2번·3번 저장소를 저장한 적이 없으면(저장소가 하나뿐이던 예전 설정) 예전처럼 repo를 같이 쓴다."""
+    if cfg is None:
+        cfg = read_naver_config_file()
+    return str(cfg.get(repo_key(slot), cfg.get("repo", "")) or "").strip()
+
+
+def source_repo_names() -> list:
+    """계정들이 글을 가져오는 저장소 ["아이디/저장소", ...]. 같은 저장소는 한 번만 넣는다."""
+    cfg = read_naver_config_file()
+    names = {}
+    for slot in ACCOUNT_SLOTS:
+        name = source_repo_name(slot, cfg)
+        if name:
+            names.setdefault(name.lower(), name)
+    return list(names.values())
+
+
+def load_repo_topic(slot: int = 1) -> str:
+    """그 계정 저장소의 주제. 고르지 않았으면 ""."""
+    topic = str(read_naver_config_file().get(topic_key(slot), "") or "").strip()
+    return topic if topic in REPO_TOPICS else ""
 
 
 def blog_id_configured(slot: int = 1) -> bool:
@@ -309,12 +378,9 @@ def blog_id_configured(slot: int = 1) -> bool:
     return bool(str(read_naver_config_file().get(blog_id_key(slot), "")).strip())
 
 
-def load_source_repo() -> tuple[str, str]:
-    """naver_draft.py가 글을 가져오는 깃허브 저장소(config.json의 repo = "아이디/저장소")를 나눠 돌려준다."""
-    if not source_repo_configured():
-        return "", ""  # 배포판 첫 실행: 관리자 저장소 기본값을 쓰지 않는다
-    full = str(_load_naver_config().get("repo", NAVER_DEFAULTS["repo"])).strip()
-    owner, _, repo = full.partition("/")
+def load_source_repo(slot: int = 1) -> tuple[str, str]:
+    """그 계정이 글을 가져오는 깃허브 저장소를 (아이디, 저장소)로 나눠 돌려준다. 없으면 ("", "")."""
+    owner, _, repo = source_repo_name(slot).partition("/")
     return owner.strip(), repo.strip()
 
 
@@ -345,11 +411,6 @@ def configured_accounts(enabled) -> list:
             if blog_id:
                 accounts.append((slot, blog_id))
     return accounts
-
-
-def save_source_repo(owner: str, repo: str) -> bool:
-    """글을 가져올 깃허브 저장소를 config.json의 repo에 "아이디/저장소"로 저장한다."""
-    return save_naver_config({"repo": f"{owner.strip()}/{repo.strip()}"})
 
 
 def _dpapi_protect(data: bytes) -> bytes | None:
@@ -413,14 +474,14 @@ def save_credentials(user_id: str, password: str, slot: int = 1) -> bool:
         return False
 
 
-def list_source_posts(token: str = "") -> list:
-    """글 가져올 저장소(config.json의 repo)의 posts/ 아래 글을 모두 돌려준다. 이름순(= 오래된 순).
+def list_source_posts(repo: str, token: str = "") -> list:
+    """글 가져올 저장소(repo = "아이디/저장소")의 posts/ 아래 글을 모두 돌려준다. 이름순(= 오래된 순).
     폴더 글(posts/<폴더>/글.html)과 바로 들어 있는 글 파일(posts/<글>.html) 둘 다 (naver_draft.py와 같은 규칙).
     이름은 YYYYMMDD_HHMMSS_로 시작해야 한다. 각 항목: {"name", "path", "is_file", "html_path"}.
     html_path는 글 HTML 파일 경로다 (폴더 글이면 폴더 바로 안의 .html, 못 찾으면 ""). 실패하면 예외."""
     cfg = _load_naver_config()
     prefix = str(cfg.get("postsDir", "posts")).rstrip("/") + "/"
-    url = f"https://api.github.com/repos/{cfg['repo']}/git/trees/{cfg.get('branch', 'main')}?recursive=1"
+    url = f"https://api.github.com/repos/{repo}/git/trees/{cfg.get('branch', 'main')}?recursive=1"
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "news-bot"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
@@ -454,35 +515,28 @@ def list_source_posts(token: str = "") -> list:
     return posts
 
 
-def list_today_folders(token: str = "") -> list:
+def list_today_folders(repo: str, token: str = "") -> list:
     """글 가져올 저장소의 글 중 오늘(한국 시간) 날짜 글 이름을 오래된 것부터 돌려준다.
     날짜는 naver_draft.py와 같이 이름 앞의 YYYYMMDD_HHMMSS로 판단한다. 실패하면 예외."""
     today = datetime.now(KST).strftime("%Y%m%d")
-    return [p["name"] for p in list_source_posts(token) if p["name"].startswith(today)]
+    return [p["name"] for p in list_source_posts(repo, token) if p["name"].startswith(today)]
 
 
-def source_web_url(path: str) -> str:
+def source_web_url(repo: str, path: str) -> str:
     """글 가져올 저장소의 파일·폴더를 깃허브 웹에서 여는 주소."""
     cfg = _load_naver_config()
     kind = "blob" if re.search(r"\.html?$", path, re.IGNORECASE) else "tree"
-    return (f"https://github.com/{cfg['repo']}/{kind}/{cfg.get('branch', 'main')}/"
+    return (f"https://github.com/{repo}/{kind}/{cfg.get('branch', 'main')}/"
             f"{urllib.parse.quote(path)}")
 
 
-def source_preview_url(html_path: str) -> str:
+def source_preview_url(repo: str, html_path: str) -> str:
     """글 가져올 저장소의 HTML 파일을 브라우저에서 화면으로 보는 주소.
     업로드된 글 탭 '원본 리스트'와 같은 방식(htmlpreview.github.io + raw 주소)이다."""
     cfg = _load_naver_config()
-    raw = (f"https://raw.githubusercontent.com/{cfg['repo']}/{cfg.get('branch', 'main')}/"
+    raw = (f"https://raw.githubusercontent.com/{repo}/{cfg.get('branch', 'main')}/"
            f"{urllib.parse.quote(html_path)}")
     return f"https://htmlpreview.github.io/?{raw}"
-
-
-def source_repo_name() -> str:
-    """글 가져올 저장소 "아이디/저장소". 사용자가 저장한 적이 없으면 ""."""
-    if not source_repo_configured():
-        return ""
-    return str(_load_naver_config().get("repo", NAVER_DEFAULTS["repo"])).strip()
 
 
 def load_processed() -> dict:
@@ -592,6 +646,8 @@ class NaverDraftRunner:
         self.last_result = None
         # 마지막 로그인 결과 (모양은 last_result와 같다)
         self.last_login_result = None
+        # 마지막 경험 문장 정리 결과 (모양은 last_result와 같다)
+        self.last_clean_result = None
 
     def is_running(self) -> bool:
         return self._running
@@ -637,6 +693,15 @@ class NaverDraftRunner:
                 return False
             self.login_slot = slot
             return self._start_locked(JOB_LOGIN, (payload, slot, blog_id))
+
+    def request_clean(self, target_args: list, action: str) -> bool:
+        """발행된 글의 경험 문장 정리를 시작한다. target_args는 clean_target_args의 결과,
+        action은 CLEAN_CHECK / CLEAN_ONE / CLEAN_ALL.
+        다른 작업이 실행 중이면 하지 않고 False."""
+        with self._lock:
+            if self._running:
+                return False
+            return self._start_locked(JOB_CLEAN, (target_args, action))
 
     def send_login_done(self) -> bool:
         """직접 로그인(또는 보안 확인)을 마쳤다고 naver_draft.py --login에 알린다 (엔터 입력)."""
@@ -698,6 +763,8 @@ class NaverDraftRunner:
             try:
                 if job == JOB_LOGIN:
                     self._run_login(*arg)
+                elif job == JOB_CLEAN:
+                    self._run_clean(*arg)
                 else:
                     self._run_draft(*arg)
             except Exception as e:  # 실행기 오류가 프로그램 전체를 멈추지 않게
@@ -729,16 +796,12 @@ class NaverDraftRunner:
             return []
 
     def _run_draft(self, reason: str, limit: int | None = None) -> None:
-        """체크된 계정마다 차례로 naver_draft.py를 실행한다. 계정마다 서로 다른 글을 limit개씩 쓴다
-        (한 글은 한 계정에만 쓴다). 글이 모자라면 앞 순서 계정만 쓰고, 못 받은 계정이 다음 실행에 먼저 받는다."""
+        """체크된 계정마다 차례로 naver_draft.py를 실행한다. 계정마다 자기 저장소의 글을 limit개씩 쓴다.
+        같은 저장소를 쓰는 계정끼리는 서로 다른 글을 나눠 쓴다 (한 글은 한 계정에만 쓴다).
+        글이 모자라면 앞 순서 계정만 쓰고, 못 받은 계정이 다음 실행에 먼저 받는다."""
         def not_run():
             self.last_result = {"code": None, "finished_at": time.strftime("%H:%M:%S"), "stopped": False}
 
-        if not source_repo_configured():
-            # 저장하지 않으면 naver_draft.py가 기본값(관리자 저장소)으로 실행되므로 막는다
-            self._log("글 가져올 저장소가 저장되지 않아 실행하지 않습니다. "
-                      "네이버작업 탭에서 입력하고 💾 설정 저장을 눌러 주세요.")
-            return not_run()
         accounts = self._accounts()
         if not accounts:
             self._log("글을 쓸 계정이 없어 실행하지 않습니다. 네이버작업 탭에서 계정을 체크하고 "
@@ -749,19 +812,37 @@ class NaverDraftRunner:
             return not_run()
 
         per_account = max(1, int(limit)) if limit is not None else 1
-        available = self._keep_only_newest(per_account * len(accounts), reason)
-        if available <= 0:
-            return not_run()
-
         blog_of = dict(accounts)
-        order = order_from_turn(list(blog_of), load_account_turn())
-        runs = min(len(order), -(-available // per_account))  # 올림 나눗셈
-        targets, waiting = order[:runs], order[runs:]
-        self._log("이번에 쓸 계정: " + ", ".join(f"{s}번({blog_of[s]})" for s in targets)
-                  + (f" / 글이 모자라 다음에 먼저 쓸 계정: " + ", ".join(f"{s}번" for s in waiting)
+        repo_of = {}
+        groups = {}  # 저장소(소문자) → 그 저장소를 쓰는 계정 번호들
+        for slot in blog_of:
+            repo = source_repo_name(slot)
+            if not repo:
+                # 저장소 없이 실행하면 naver_draft.py가 다른 저장소의 글을 쓰므로 막는다
+                self._log(f"{slot}번 계정은 글 가져올 저장소가 없어 쓰지 않습니다. "
+                          "네이버작업 탭 ②에서 저장소 이름을 넣고 💾 설정 저장을 눌러 주세요.")
+                continue
+            repo_of[slot] = repo
+            groups.setdefault(repo.lower(), []).append(slot)
+
+        targets, waiting = [], []
+        for slots in groups.values():
+            available = self._keep_only_newest(per_account * len(slots), reason, repo_of[slots[0]])
+            if available <= 0:
+                continue
+            order = order_from_turn(slots, load_account_turn())
+            runs = min(len(order), -(-available // per_account))  # 올림 나눗셈
+            targets += order[:runs]
+            waiting += order[runs:]
+            if len(order) > 1:
+                # 못 받은 계정이 있으면 그 계정부터, 모두 받았으면 같은 순서로 다음에도 시작한다.
+                # 계정이 3개라 저장소를 나눠 쓰는 묶음은 하나뿐이므로 순서 기록도 하나면 된다.
+                save_account_turn(order[runs] if runs < len(order) else order[0])
+        if not targets:
+            return not_run()
+        self._log("이번에 쓸 계정: " + ", ".join(f"{s}번({blog_of[s]} ← {repo_of[s]})" for s in targets)
+                  + (" / 글이 모자라 다음에 먼저 쓸 계정: " + ", ".join(f"{s}번" for s in waiting)
                      if waiting else ""))
-        # 못 받은 계정이 있으면 그 계정부터, 모두 받았으면 같은 순서로 다음에도 시작한다
-        save_account_turn(waiting[0] if waiting else order[0])
 
         # 깃허브 글을 읽을 때 같은 토큰을 쓰게 한다 (비공개 저장소도 읽고, 조회 횟수 제한도 넉넉해진다).
         # 토큰은 명령줄이 아니라 환경변수로만 넘기고 로그에 남기지 않는다.
@@ -775,7 +856,7 @@ class NaverDraftRunner:
             with self._lock:
                 if self._stop_requested:
                     break
-            env = {"NAVER_MAX_POSTS": str(per_account)}
+            env = {"NAVER_MAX_POSTS": str(per_account), "NAVER_REPO": repo_of[slot]}
             if token.strip():
                 env["NAVER_GITHUB_TOKEN"] = token.strip()
             env.update(account_env(slot, blog_of[slot]))
@@ -793,11 +874,11 @@ class NaverDraftRunner:
         if summary is not None:
             self.last_result = summary
 
-    def _keep_only_newest(self, limit: int, reason: str) -> int:
-        """오늘 깃허브 글 중 네이버에 안 쓴 글을 가장 최근 limit개만 남기고, 더 오래된 안 쓴 글은
+    def _keep_only_newest(self, limit: int, reason: str, repo: str) -> int:
+        """저장소(repo)의 오늘 깃허브 글 중 네이버에 안 쓴 글을 가장 최근 limit개만 남기고, 더 오래된 안 쓴 글은
         naver_draft.py의 처리 기록(state.json)에 '건너뜀'으로 적는다. naver_draft.py는 처리 기록에 있는
         글을 건너뛰므로, naver_draft.py를 고치지 않고도 최근 글만 쓰게 된다.
-        반환: 이번에 쓸 글 수 (0이면 naver_draft.py를 실행하지 않는다)."""
+        반환: 이번에 쓸 글 수 (0이면 이 저장소의 글은 쓰지 않는다)."""
         limit = max(1, int(limit))
         try:
             if os.path.exists(LOCK_PATH) and time.time() - os.path.getmtime(LOCK_PATH) < 30 * 60:
@@ -808,9 +889,9 @@ class NaverDraftRunner:
             pass
         try:
             token = self.get_github_token() if self.get_github_token else ""
-            today_folders = list_today_folders(token or "")
+            today_folders = list_today_folders(repo, token or "")
         except Exception as e:  # noqa: BLE001 — 목록을 못 읽으면 오래된 글까지 다 쓸 수 있으므로 실행하지 않는다
-            self._log(f"깃허브 글 목록을 읽지 못해 이번에는 네이버에 쓰지 않습니다: {e}")
+            self._log(f"{repo} 글 목록을 읽지 못해 이번에는 이 저장소의 글을 쓰지 않습니다: {e}")
             return 0
 
         try:
@@ -828,11 +909,11 @@ class NaverDraftRunner:
 
         unwritten = [name for name in today_folders if name not in processed]
         if not unwritten:
-            self._log(f"오늘 깃허브 글 {len(today_folders)}개 중 네이버에 안 쓴 글이 없어 실행하지 않습니다. ({reason})")
+            self._log(f"{repo}: 오늘 글 {len(today_folders)}개 중 네이버에 안 쓴 글이 없어 쓰지 않습니다. ({reason})")
             return 0
         keep = unwritten[-limit:]
         older = unwritten[:-limit]
-        self._log(f"오늘 깃허브 글 {len(today_folders)}개 중 네이버에 안 쓴 글 {len(unwritten)}개 → "
+        self._log(f"{repo}: 오늘 글 {len(today_folders)}개 중 네이버에 안 쓴 글 {len(unwritten)}개 → "
                   f"가장 최근 {len(keep)}개만 씁니다: {[_title_from_folder(n) for n in keep]}")
         if older:
             now = datetime.now(KST).isoformat(timespec="seconds")
@@ -864,6 +945,32 @@ class NaverDraftRunner:
             stdin_text=payload,
             extra_env=env,
         )
+
+    def _run_clean(self, target_args: list, action: str) -> None:
+        """체크된 계정의 블로그마다 차례로 정리한다. 실패하거나 '1편만'에서 1편을 고치면 멈춘다."""
+        accounts = self._accounts()
+        if not accounts:
+            self._log("정리할 계정이 없습니다. 네이버작업 탭 ②에서 계정을 체크하고 블로그 아이디를 넣은 뒤 💾 설정 저장을 눌러 주세요.")
+            self._set_result(JOB_CLEAN, None)
+            return
+        args = [*target_args, "--clean-mode", "check" if action == CLEAN_CHECK else "apply"]
+        if action == CLEAN_ONE:
+            args += ["--clean-limit", "1"]
+        before = cleaned_count()
+        for slot, blog_id in accounts:
+            with self._lock:
+                if self._stop_requested:
+                    return
+            self._run_process(
+                JOB_CLEAN,
+                build_command(*args),
+                title=f"경험 문장 정리 ({CLEAN_NAMES[action]}) — {slot}번 계정 ({blog_id})",
+                extra_env=account_env(slot, blog_id),
+            )
+            if action != CLEAN_CHECK and (self.last_clean_result or {}).get("code") != 0:
+                return
+            if action == CLEAN_ONE and cleaned_count() > before:
+                return
 
     def _run_process(self, job, cmd, title, stdin_text=None, extra_env=None) -> None:
         if not script_exists():
@@ -925,7 +1032,7 @@ class NaverDraftRunner:
                 proc.stdin.close()
             except (OSError, ValueError):
                 pass
-        if stopped and job == JOB_DRAFT:
+        if stopped and job in (JOB_DRAFT, JOB_CLEAN):
             _remove_lock_left_by(proc.pid)
         self._set_result(job, code, stopped)
 
@@ -957,6 +1064,9 @@ class NaverDraftRunner:
         if job == JOB_LOGIN:
             self.last_login_result = result
             name = "네이버 로그인"
+        elif job == JOB_CLEAN:
+            self.last_clean_result = result
+            name = "경험 문장 정리"
         else:
             self.last_result = result
             name = "naver_draft.py"

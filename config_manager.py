@@ -93,6 +93,15 @@ DEFAULT_CONFIG = {
     # 네이버작업 탭 계정 1·2·3번 체크 (체크한 계정의 블로그에만 글을 쓴다). 블로그 아이디는
     # naver-draft-automation/config.json의 blogId / blogId_2 / blogId_3에 있다.
     "naver_accounts_enabled": [True, False, False],
+    # 블로그글 수정 탭 '경험 문장 정리': 적용 여부, 고칠 글 (기간·목록 파일 체크, 둘 다면 합침),
+    # 기간 (YYYY-MM-DD), 목록 파일 경로, 실행 방식 (check / one / all)
+    "blog_edit_experience_enabled": False,
+    "blog_edit_experience_use_period": True,
+    "blog_edit_experience_use_list": False,
+    "blog_edit_experience_from": "",
+    "blog_edit_experience_to": "",
+    "blog_edit_experience_list": "",
+    "blog_edit_experience_action": "check",
     # 깃허브 저장소 용량 알림을 어디까지 띄웠는지 {"아이디/저장소": 800 또는 900} (repo_size_monitor)
     "github_size_alerts": {},
     # 깃허브 저장소 용량을 마지막으로 확인한 시각(유닉스 초). 3일에 한 번 확인한다

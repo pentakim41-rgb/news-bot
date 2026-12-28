@@ -17,7 +17,8 @@ import requests
 
 import config_manager
 
-APP_VERSION = "news-bot_202612242250"
+APP_NAME = "네이버블로그AI자동글쓰기"  # 창 제목과 로그인 화면에 보이는 프로그램 이름
+APP_VERSION = "news-bot_202612282338"
 _ALLOWED_HOSTS = ("github.com", "githubusercontent.com")
 
 

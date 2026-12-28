@@ -20,6 +20,7 @@
   python naver_draft.py --test     # 가장 최근 글 1개로 테스트 (제목에 [테스트] 표시)
   python naver_draft.py --dry-run  # 브라우저 없이 오늘 글 목록만 확인
   python naver_draft.py --force    # state.json 기록을 무시하고 다시 처리
+  python naver_draft.py --clean-experience 목록.json --clean-mode check  # 발행된 글의 경험 문장 정리
   python naver_draft.py --publish-delay 10   # 발행 방식 지정 (-1 임시저장, 0 즉시, >0 분 뒤 발행)
 """
 
@@ -64,7 +65,7 @@ DEFAULT_CONFIG = {
     # 발행 방식: -1=임시저장만, 0=즉시 발행, >0=그만큼(분) 뒤 자동 발행
     "publishDelayMinutes": -1,
     # 일반 실행 시작 시 0~이 값(분) 사이 무작위 대기 후 확인 시작 (0이면 대기 없음)
-    "scheduleJitterMinutes": 4,
+    "scheduleJitterSeconds": 20,
     # 글 1개를 쓰는 데 걸리는 시간(분): 에디터를 연 뒤 발행 창을 열기 전까지를
     # 이 범위의 무작위 시간에 맞춰 천천히 진행한다 (본문 조각 사이 쉬기 + 천천히 훑어보기)
     "writeMinMinutes": 3,
@@ -95,12 +96,16 @@ def apply_account_slot(cfg: dict) -> int:
     계정을 바꿀 때 로그아웃·재로그인을 하지 않는다.
       credentials_2.json, login_state_2.json, login_account_2.json, chrome-profile-2 (3번도 같은 방식)
     NAVER_BLOG_ID가 있으면 config.json의 blogId 대신 그 블로그에 쓴다.
+    NAVER_REPO("아이디/저장소")가 있으면 config.json의 repo 대신 그 저장소에서 글을 가져온다 (1번 계정도).
     1번 계정이거나 환경변수가 없으면 아무것도 바꾸지 않는다 (예전과 똑같이 동작).
     반환: 계정 번호 (1, 2, 3)"""
     global CREDENTIALS_PATH, LOGIN_STATE_PATH, LOGIN_ACCOUNT_PATH
     blog_id = os.environ.get("NAVER_BLOG_ID", "").strip()
     if blog_id:
         cfg["blogId"] = blog_id
+    repo = os.environ.get("NAVER_REPO", "").strip()
+    if repo:
+        cfg["repo"] = repo
     raw = os.environ.get("NAVER_ACCOUNT_SLOT", "").strip()
     slot = int(raw) if raw in ("2", "3") else 1
     if slot == 1:
@@ -1851,8 +1856,8 @@ def wait_and_publish(page, delay_minutes: int) -> dict:
         )
         page_wait_with_log(page, total_seconds, "발행 대기")
     else:
-        # 즉시 발행이어도 발행 버튼을 누르기 전 20~90초 무작위로 기다린다.
-        wait_seconds = random.uniform(20, 90)
+        # 즉시 발행이어도 발행 버튼을 누르기 전 0~20초 무작위로 기다린다.
+        wait_seconds = random.uniform(0, 20)
         log.info("즉시 발행으로 설정됐습니다. 발행 전 %s 기다립니다.", format_duration(wait_seconds))
         page_wait_with_log(page, wait_seconds, "발행 전 대기")
 
@@ -2479,14 +2484,14 @@ def run(
         # 매번 정각/같은 간격으로 확인하지 않도록 시작 전에 무작위로 기다린다.
         # 테스트 모드와 로그인 모드에서는 기다리지 않는다.
         try:
-            jitter_max = max(0, int(cfg.get("scheduleJitterMinutes", 4)))
+            jitter_max = max(0, int(cfg.get("scheduleJitterSeconds", 20)))
         except (TypeError, ValueError):
-            jitter_max = 10
+            jitter_max = 20
         if jitter_max > 0:
-            wait_seconds = random.uniform(0, jitter_max * 60)
+            wait_seconds = random.uniform(0, jitter_max)
             log.info(
-                "실행 시간 흔들기: 확인 시작 전 0~%d분 중 %s 기다립니다. "
-                "(config.json의 scheduleJitterMinutes로 조절, 0이면 대기 없음)",
+                "실행 시간 흔들기: 확인 시작 전 0~%d초 중 %s 기다립니다. "
+                "(config.json의 scheduleJitterSeconds로 조절, 0이면 대기 없음)",
                 jitter_max,
                 format_duration(wait_seconds),
             )
@@ -2648,6 +2653,12 @@ def main() -> int:
         help="발행 방식: -1=임시저장만, 0=즉시 발행, >0=그만큼(분) 뒤로 네이버 예약 발행(10분 단위 올림). "
         "생략하면 config.json의 publishDelayMinutes 사용",
     )
+    parser.add_argument("--clean-experience", metavar="목록.json", help="발행된 글에서 경험 문장 정리 (experience_cleanup.py)")
+    parser.add_argument("--clean-from", default="", metavar="YYYY-MM-DD", help="이 날부터 발행된 글을 정리 (--clean-experience와 같이 쓰면 합친다)")
+    parser.add_argument("--clean-to", default="", metavar="YYYY-MM-DD", help="이 날까지 (--clean-from과 같이 쓴다)")
+    parser.add_argument("--clean-mode", choices=("check", "rehearse", "apply"), default="check",
+                        help="check=확인만, rehearse=지워 보고 저장 안 함, apply=저장")
+    parser.add_argument("--clean-limit", type=int, default=0, help="이만큼 정리하면 멈춤 (0이면 전부)")
     args = parser.parse_args()
 
     cfg = load_config()
@@ -2658,6 +2669,18 @@ def main() -> int:
 
     if args.login:
         return run_login(cfg)
+
+    if args.clean_experience or args.clean_from:
+        import experience_cleanup
+
+        if not acquire_lock():
+            return 1
+        try:
+            return experience_cleanup.run(
+                sys.modules[__name__], cfg, args.clean_experience, args.clean_mode, args.clean_limit,
+                args.clean_from, args.clean_to)
+        finally:
+            release_lock()
 
     if args.dry_run:
         state = load_state()
